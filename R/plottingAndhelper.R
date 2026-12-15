@@ -1052,14 +1052,19 @@ mmin <- function(x, base=5) {
   base * floor(x/base)
 }
 
-#' Reads the Protein Prospector parameter xml files.
+#' Read a Protein Prospector XML parameter file
 #'
-#' @param paramsFile xml file with the parameters submitted to Batch-Tag
+#' Requires the optional package `xml2`. This helper supports XML only.
+#' @param paramsFile XML file with the parameters submitted to Batch-Tag.
 #' @keywords internal
-#' @returns An xml_document
+#' @returns An `xml_document`, or `NA` with a message if the XML cannot be read.
 #' @export
 #'
 readParamsFile <- function(paramsFile) {
+  if (!requireNamespace("xml2", quietly = TRUE)) {
+    message("Reading Prospector XML parameter files requires the optional package 'xml2'.")
+    return(NA)
+  }
   tryCatch(xml2::read_xml(paramsFile),
            error = function(e) {
              message(e)

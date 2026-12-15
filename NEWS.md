@@ -1,3 +1,9 @@
+# touchstone 0.1.1
+
+- Moved `xml2` to Suggests. Only `readParamsFile()` needs it to read XML.
+  If unavailable, the helper returns `NA` with an explanatory message.
+  Training and classification are unchanged.
+
 # touchstone 0.1.0
 
 Initial stable release of the binary-crosslink MS2 workflow.
