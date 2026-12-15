@@ -4,7 +4,11 @@
 \alias{classifyCrosslinkResults}
 \title{Classify and optionally polish prepared crosslink results}
 \usage{
-classifyCrosslinkResults(x, thresholds = NULL, polishing = list(minIons = 3))
+classifyCrosslinkResults(
+  x,
+  thresholds = NULL,
+  polishing = list(minIons = 3, fallbackMinScoreDiff = 5)
+)
 }
 \arguments{
 \item{x}{A \code{touchstone_results} object returned by
@@ -16,7 +20,8 @@ in \code{x} and accepts the same forms as the \code{thresholds} argument to
 
 \item{polishing}{A named list containing any of \code{minPepLen}, \code{minPepScore},
 \code{minScoreDiff}, \code{minIons}, \code{fallbackMinScoreDiff}, and
-\code{minLadderCoverage}. The default is \code{list(minIons = 3)}. Use \code{NULL} for no
+\code{minLadderCoverage}. The default is \code{list(minIons = 3, fallbackMinScoreDiff = 5)}.
+Use \code{NULL} for no
 evidence polishing. \code{fallbackMinScoreDiff} is considered only when
 \code{minIons} was requested but its product-ion columns are unavailable.}
 }
@@ -44,9 +49,9 @@ Polishing is supplied as a named list. Its names intentionally follow
 sequential product-ion ladder lengths to be at least that fraction of their
 peptide lengths. By default, each peptide must have at least three distinct
 backbone cleavage positions when product-ion annotations are available. Set
-\code{polishing = NULL} to disable that default. \code{fallbackMinScoreDiff} may be
-supplied with \code{minIons} to apply a Score.Diff cutoff only when the product-ion
-columns are unavailable. When the columns needed by a requested rule were not
+\code{polishing = NULL} to disable polishing. By default, missing product-ion
+count columns trigger a Score.Diff >= 5 fallback. Use \code{list(minIons = 3)}
+to omit the fallback. When the columns needed by a requested rule were not
 selected in the Search Compare output, that rule is skipped with a warning
 and recorded as unavailable in \code{polishingAudit}.
 }

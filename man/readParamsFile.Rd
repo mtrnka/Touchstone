@@ -2,17 +2,17 @@
 % Please edit documentation in R/plottingAndhelper.R
 \name{readParamsFile}
 \alias{readParamsFile}
-\title{Reads the Protein Prospector parameter xml files.}
+\title{Read a Protein Prospector XML parameter file}
 \usage{
 readParamsFile(paramsFile)
 }
 \arguments{
-\item{paramsFile}{xml file with the parameters submitted to Batch-Tag}
+\item{paramsFile}{XML file with the parameters submitted to Batch-Tag.}
 }
 \value{
-An xml_document
+An \code{xml_document}, or \code{NA} with a message if the XML cannot be read.
 }
 \description{
-Reads the Protein Prospector parameter xml files.
+Requires the optional package \code{xml2}. This helper supports XML only.
 }
 \keyword{internal}

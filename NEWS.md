@@ -1,3 +1,15 @@
+# touchstone development version
+
+- Only reading XML parameter files with `readParamsFile()` requires `xml2`.
+  Training and classification can run without it.
+
+- Screen training cutoffs through 30 with shared grouped splits and full-input
+  URP recovery around the requested FDR. Record fold support, per-split
+  and ensemble recovery and ranking in the training object's prefilter component.
+  Prefer stable cutoffs within 1% of the best ensemble recovery.
+- Default to Score.Diff >= 5 for reporting when ion count columns are missing.
+  Explicit polishing policies are unchanged.
+
 # touchstone 0.1.0
 
 Initial stable release of the binary-crosslink MS2 workflow.

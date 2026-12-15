@@ -15,7 +15,7 @@ trainCrosslinkScore(
   sampleNo = 20000,
   cost_values = c(0.001, 0.01, 0.1, 1, 10),
   gamma_values = c(0.001, 0.01, 0.05, 0.1),
-  sd_values = c(0, 5, 10, 15, 20),
+  sd_values = seq(0, 30, by = 5),
   scoreDiffPrefilter = NULL,
   recoveryFraction = 0.9,
   minLinearCorrelation = 0.2,
@@ -61,7 +61,8 @@ kernels are explicitly requested.}
 
 \item{sd_values}{Numeric vector of Score.Diff thresholds considered for the
 SVM training subset. Rows below the selected value are excluded from model
-fitting but remain in the scored results.}
+fitting but remain in the scored results. Automatic screening uses a
+linear SVM at cost 0.001 with shared grouped splits. See Details.}
 
 \item{scoreDiffPrefilter}{Optional fixed Score.Diff training threshold. When
 supplied, it bypasses automatic prefilter selection. All input rows are
@@ -128,6 +129,22 @@ weakest evaluable crosslink class, followed by less flexible
 hyperparameters. The overall recommendation is the best eligible linear
 model. When radial kernels are
 requested, their separate recommendation is returned as \code{recommendedRadial}.
+}
+\details{
+Eligible cutoffs retain at least 500 CSMs including 50 targets
+and 50 decoys, with both classes represented in each training fold.
+One modeled interprotein URP curve per split supplies target counts at
+nine log-spaced FDRs from targetER/3 to 3*targetER, weighted 1 through
+5 then back to 1. Rates outside (0, 1) are omitted and remaining weights
+normalized. Unreachable points contribute zero. If no cutoff recovers
+interprotein targets at targetER, use empirical intraprotein recovery.
+When multiple candidates reach 95 percent of the best first-split
+objective, repeat those candidates using ensembleRepeats total splits.
+Average full-input cross-fitted CSM scores before URP summarization.
+Require recovery at targetER on the resulting curve. Among candidates
+within 1 percent of the best recovery, prefer the smallest range of
+split objectives, then the lowest cutoff. Inspect prefilter$grid,
+prefilter$splits, prefilter$ensembles and prefilter$candidates.
 }
 \seealso{
 \code{\link[=tuneSVM]{tuneSVM()}}, \code{\link[=tuneSVM.helper]{tuneSVM.helper()}}, \code{\link[=buildSVM]{buildSVM()}}

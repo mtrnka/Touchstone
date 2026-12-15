@@ -328,9 +328,9 @@ validateCrosslinkThresholds <- function(thresholds) {
 #' sequential product-ion ladder lengths to be at least that fraction of their
 #' peptide lengths. By default, each peptide must have at least three distinct
 #' backbone cleavage positions when product-ion annotations are available. Set
-#' `polishing = NULL` to disable that default. `fallbackMinScoreDiff` may be
-#' supplied with `minIons` to apply a Score.Diff cutoff only when the product-ion
-#' columns are unavailable. When the columns needed by a requested rule were not
+#' `polishing = NULL` to disable polishing. By default, missing product-ion
+#' count columns trigger a Score.Diff >= 5 fallback. Use `list(minIons = 3)`
+#' to omit the fallback. When the columns needed by a requested rule were not
 #' selected in the Search Compare output, that rule is skipped with a warning
 #' and recorded as unavailable in `polishingAudit`.
 #'
@@ -341,7 +341,8 @@ validateCrosslinkThresholds <- function(thresholds) {
 #'   [prepareCrosslinkResults()].
 #' @param polishing A named list containing any of `minPepLen`, `minPepScore`,
 #'   `minScoreDiff`, `minIons`, `fallbackMinScoreDiff`, and
-#'   `minLadderCoverage`. The default is `list(minIons = 3)`. Use `NULL` for no
+#'   `minLadderCoverage`. The default is `list(minIons = 3, fallbackMinScoreDiff = 5)`.
+#'   Use `NULL` for no
 #'   evidence polishing. `fallbackMinScoreDiff` is considered only when
 #'   `minIons` was requested but its product-ion columns are unavailable.
 #' @return A `touchstone_results` object whose `data` contain classified and
@@ -362,7 +363,7 @@ validateCrosslinkThresholds <- function(thresholds) {
 #' @export
 classifyCrosslinkResults <- function(x,
                                      thresholds = NULL,
-                                     polishing = list(minIons = 3)) {
+                                     polishing = list(minIons = 3, fallbackMinScoreDiff = 5)) {
   if (!inherits(x, "touchstone_results")) {
     stop("x must be a result returned by prepareCrosslinkResults().",
          call. = FALSE)

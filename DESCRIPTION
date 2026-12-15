@@ -40,13 +40,13 @@ Imports:
     tibble,
     tidyr,
     tidyselect,
-    urltools,
-    xml2
+    urltools
 Suggests:
     STRINGdb,
     furrr,
     future,
-    testthat (>= 3.0.0)
+    testthat (>= 3.0.0),
+    xml2
 Config/testthat/edition: 3
 biocViews:
     Software

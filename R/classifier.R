@@ -38,7 +38,8 @@
 #'   kernels are explicitly requested.
 #' @param sd_values Numeric vector of Score.Diff thresholds considered for the
 #'   SVM training subset. Rows below the selected value are excluded from model
-#'   fitting but remain in the scored results.
+#'   fitting but remain in the scored results. Automatic screening uses a
+#'   linear SVM at cost 0.001 with shared grouped splits. See Details.
 #' @param scoreDiffPrefilter Optional fixed Score.Diff training threshold. When
 #'   supplied, it bypasses automatic prefilter selection. All input rows are
 #'   still scored. This is useful for prespecified analyses and validation
@@ -79,6 +80,20 @@
 #'   and intraprotein CSMs, both across the full score range and within the upper
 #'   half ranked by Score.Diff. A candidate's weakest available correlation must
 #'   meet the configured minimum for its kernel family.
+#' @details Eligible cutoffs retain at least 500 CSMs including 50 targets
+#'   and 50 decoys, with both classes represented in each training fold.
+#'   One modeled interprotein URP curve per split supplies target counts at
+#'   nine log-spaced FDRs from targetER/3 to 3*targetER, weighted 1 through
+#'   5 then back to 1. Rates outside (0, 1) are omitted and remaining weights
+#'   normalized. Unreachable points contribute zero. If no cutoff recovers
+#'   interprotein targets at targetER, use empirical intraprotein recovery.
+#'   When multiple candidates reach 95 percent of the best first-split
+#'   objective, repeat those candidates using ensembleRepeats total splits.
+#'   Average full-input cross-fitted CSM scores before URP summarization.
+#'   Require recovery at targetER on the resulting curve. Among candidates
+#'   within 1 percent of the best recovery, prefer the smallest range of
+#'   split objectives, then the lowest cutoff. Inspect prefilter$grid,
+#'   prefilter$splits, prefilter$ensembles and prefilter$candidates.
 #' @export
 trainCrosslinkScore <- function(datTab,
                                 params = NULL,
@@ -90,7 +105,7 @@ trainCrosslinkScore <- function(datTab,
                                 sampleNo = 20000,
                                 cost_values = c(0.001, 0.01, 0.1, 1, 10),
                                 gamma_values = c(0.001, 0.01, 0.05, 0.1),
-                                sd_values = c(0,5,10,15,20),
+                                sd_values = seq(0, 30, by = 5),
                                 scoreDiffPrefilter = NULL,
                                 recoveryFraction = 0.9,
                                 minLinearCorrelation = 0.2,
@@ -156,6 +171,11 @@ trainCrosslinkScore <- function(datTab,
   }
 
   # prefiltering
+  if (!is.numeric(targetER) || length(targetER) != 1 || !is.finite(targetER) ||
+      targetER <= 0 || targetER >= 1) {
+    stop("targetER must be between zero and one.", call. = FALSE)
+  }
+  prefilter <- NULL
   preFilter.summary <- NULL
   bestPreFilter <- NULL
   prefilter.assessment <- assessScoreDiffPrefilter(datTab)
@@ -196,13 +216,11 @@ trainCrosslinkScore <- function(datTab,
       scoreName = scoreName,
       scalingFactor = scalingFactor,
       sampleNo = sampleNo,
-      cost = min(cost_values),
-      gamma = NA_real_,
-      kernel = "linear",
+      cost = 0.001,
+      repeats = ensembleRepeats,
       seed = seed,
       splitBy = splitBy,
-      verbose = verbose,
-      fallback.threshold = min(sd_values, na.rm = TRUE)
+      verbose = verbose
     )
 
     preFilter.summary <- prefilter$preFilter.summary
@@ -375,6 +393,10 @@ trainCrosslinkScore <- function(datTab,
         applied = prefilter.applied,
         selectedScoreDiff = bestPreFilter,
         candidates = preFilter.summary,
+        splits = prefilter$splits,
+        ensembles = prefilter$ensembles,
+        grid = prefilter$grid,
+        selectionBasis = prefilter$basis,
         rowsBefore = complexity.info$rowCount,
         rowsAfter = sum(training.rows),
         rowsScored = nrow(datTab),
@@ -1215,226 +1237,6 @@ assessScoreDiffPrefilter <- function(datTab,
   )
 }
 
-chooseScoreDiffPrefilter <- function(datTab,
-                                     sd_values = c(0, 5, 10, 15, 20),
-                                     targetER = 0.01,
-                                     params,
-                                     scoreName = "SVM.score",
-                                     scalingFactor = the$decoyScalingFactor,
-                                     sampleNo = 20000,
-                                     cost = 1,
-                                     gamma = NA_real_,
-                                     kernel = "linear",
-                                     seed = 1,
-                                     splitBy = NULL,
-                                     verbose = FALSE,
-                                     class.col = NULL,
-                                     target.label = "Target",
-                                     min.total = 500,
-                                     min.target = 50,
-                                     min.decoy = 50,
-                                     fallback.threshold = NULL) {
-
-  if (!"Score.Diff" %in% names(datTab)) {
-    stop("datTab must contain a Score.Diff column.", call. = FALSE)
-  }
-
-  if (is.null(class.col)) {
-    class.col <- dplyr::case_when(
-      "Decoy2" %in% names(datTab) ~ "Decoy2",
-      TRUE ~ NA_character_
-    )
-  }
-
-  if (is.na(class.col) || !class.col %in% names(datTab)) {
-    stop("Could not find a class column. Expected Decoy2", call. = FALSE)
-  }
-
-  if (is.null(fallback.threshold)) {
-    fallback.threshold <- min(sd_values, na.rm = TRUE)
-  }
-
-  sd_values <- sort(unique(sd_values))
-  sd_values <- sd_values[!is.na(sd_values)]
-
-  if (length(sd_values) == 0) {
-    warning("No valid sd_values supplied; using fallback threshold.", call. = FALSE)
-    sd_values <- fallback.threshold
-  }
-
-  if (verbose) {
-    message("Score.Diff prefilter optimization...")
-  }
-
-  prefilter.results <- purrr::map(sd_values, function(sd) {
-    datTab.pre <- datTab %>%
-      dplyr::filter(.data$Score.Diff >= sd)
-    class.values <- datTab.pre[[class.col]]
-    n.total <- nrow(datTab.pre)
-    n.target <- sum(class.values == target.label, na.rm = TRUE)
-    n.decoy <- sum(class.values != target.label & !is.na(class.values))
-    n.inter.target <- if ("xlinkClass" %in% names(datTab.pre)) {
-      sum(
-        datTab.pre[[class.col]] == target.label &
-          datTab.pre$xlinkClass == "interProtein",
-        na.rm = TRUE
-      )
-    } else {
-      NA_integer_
-    }
-
-    valid.training <- n.total >= min.total &&
-      n.target >= min.target &&
-      n.decoy >= min.decoy
-
-    if (!valid.training) {
-      return(list(
-        result = NULL,
-        summary = tibble::tibble(
-          sd.thresh = sd,
-          n.total = n.total,
-          n.target = n.target,
-          n.decoy = n.decoy,
-          n.inter.target = n.inter.target,
-          valid.training = FALSE,
-          valid.result = FALSE,
-          interInt = NA_real_,
-          interHits = NA_real_,
-          error = "Insufficient training data after Score.Diff prefilter"
-        )
-      ))
-    }
-
-    fit <- tryCatch(
-      {
-        tuneSVM.helper(
-          datTab = datTab.pre,
-          targetER = targetER,
-          params = params,
-          scoreName = scoreName,
-          scalingFactor = scalingFactor,
-          sampleNo = sampleNo,
-          cost = cost,
-          gamma = gamma,
-          kernel = kernel,
-          seed = seed,
-          splitBy = splitBy,
-          compact = TRUE,
-          verbose = verbose
-        )
-      },
-      error = function(e) e
-    )
-
-    if (inherits(fit, "error")) {
-      return(list(
-        result = NULL,
-        summary = tibble::tibble(
-          sd.thresh = sd,
-          n.total = n.total,
-          n.target = n.target,
-          n.decoy = n.decoy,
-          n.inter.target = n.inter.target,
-          valid.training = TRUE,
-          valid.result = FALSE,
-          interInt = NA_real_,
-          interHits = NA_real_,
-          error = conditionMessage(fit)
-        )
-      ))
-    }
-
-    interInt <- as_scalar_numeric(fit$interInt)
-    interHits <- as_scalar_numeric(fit$interHits)
-
-    valid.result <- is.finite(interInt) && !is.na(interInt)
-
-    list(
-      result = fit,
-      summary = tibble::tibble(
-        sd.thresh = sd,
-        n.total = n.total,
-        n.target = n.target,
-        n.decoy = n.decoy,
-        n.inter.target = n.inter.target,
-        valid.training = TRUE,
-        valid.result = valid.result,
-        interInt = interInt,
-        interHits = interHits,
-        error = NA_character_
-      )
-    )
-  })
-
-  preFilter.summary <- purrr::map_dfr(prefilter.results, "summary") %>%
-    dplyr::arrange(.data$sd.thresh)
-
-  valid.results <- preFilter.summary %>%
-    dplyr::filter(.data$valid.training, .data$valid.result)
-
-  positive.inter <- valid.results %>%
-    dplyr::filter(.data$interInt > 0)
-
-  if (nrow(positive.inter) > 0) {
-    max.inter <- max(positive.inter$interInt, na.rm = TRUE)
-
-    bestPreFilter <- positive.inter %>%
-      dplyr::filter(.data$interInt >= 0.95 * max.inter) %>%
-      dplyr::summarise(best = min(.data$sd.thresh, na.rm = TRUE)) %>%
-      dplyr::pull(.data$best)
-
-  } else if (nrow(valid.results) > 0) {
-    warning(
-      "No Score.Diff prefilter produced positive interprotein recovery. ",
-      "Using the mildest valid Score.Diff prefilter.",
-      call. = FALSE
-    )
-
-    bestPreFilter <- min(valid.results$sd.thresh, na.rm = TRUE)
-
-  } else {
-    warning(
-      "No Score.Diff prefilter produced a valid model. ",
-      "Using fallback Score.Diff threshold: ",
-      fallback.threshold,
-      call. = FALSE
-    )
-
-    bestPreFilter <- fallback.threshold
-  }
-
-  if (!is.finite(bestPreFilter)) {
-    warning(
-      "Selected Score.Diff prefilter was not finite. ",
-      "Using fallback Score.Diff threshold: ",
-      fallback.threshold,
-      call. = FALSE
-    )
-
-    bestPreFilter <- fallback.threshold
-  }
-
-  datTab.filtered <- datTab %>%
-    dplyr::filter(.data$Score.Diff >= bestPreFilter)
-
-  if (nrow(datTab.filtered) == 0) {
-    warning(
-      "Selected Score.Diff prefilter produced an empty data set. ",
-      "Using unfiltered data.",
-      call. = FALSE
-    )
-
-    bestPreFilter <- -Inf
-    datTab.filtered <- datTab
-  }
-
-  list(
-    datTab = datTab.filtered,
-    bestPreFilter = bestPreFilter,
-    preFilter.summary = preFilter.summary,
-    prefilter.results = prefilter.results
-  )
-}
 
 
 #' Performs hyperparamter optimziation for SVM model building by calling `tuneSVM.helper()`
@@ -1887,10 +1689,16 @@ buildSVM <- function(datTab,
     splitBy = splitBy,
     seed = seed
   )
-  ind.1 <- split$train.1
-  ind.2 <- split$train.2
-  train.1 <- training.data[ind.1,]
-  train.2 <- training.data[ind.2,]
+  positions <- which(trainingRows)
+  split$train.1 <- positions[split$train.1]
+  split$train.2 <- positions[split$train.2]
+  scoreCrossfit(datTab, params, scoreName, trainingRows, split, showTab, verbose, ...)
+}
+
+scoreCrossfit <- function(datTab, params, scoreName, trainingRows, split,
+                          showTab = FALSE, verbose = FALSE, ...) {
+  train.1 <- datTab[split$train.1, ]
+  train.2 <- datTab[split$train.2, ]
   wghts.1 <- numeric(0)
   wghts.2 <- numeric(0)
   wghts.1["Target"] <- table(train.1$Decoy2)["Decoy"] / sum(table(train.1$Decoy2),na.rm=T)
@@ -1927,19 +1735,9 @@ buildSVM <- function(datTab,
   p.2 <- stats::predict(fit.2, subset(datTab, select=params),decision.values=T)
   datTab$score.1 = as.numeric(attr(p.1, "decision.values"))
   datTab$score.2 = as.numeric(attr(p.2, "decision.values"))
-  if (length(split$splitBy) == 0) {
-    training.positions <- which(trainingRows)
-    score.1 <- rep(TRUE, nrow(datTab))
-    score.2 <- rep(TRUE, nrow(datTab))
-    score.1[training.positions[split$train.1]] <- FALSE
-    score.2[training.positions[split$train.2]] <- FALSE
-  } else {
-    full.group.id <- crossfitGroupId(datTab, split$splitBy)
-    train.1.groups <- unique(split$group.id[split$train.1])
-    train.2.groups <- unique(split$group.id[split$train.2])
-    score.1 <- !full.group.id %in% train.1.groups
-    score.2 <- !full.group.id %in% train.2.groups
-  }
+  groups <- crossfitGroupId(datTab, split$splitBy)
+  score.1 <- !groups %in% groups[split$train.1]
+  score.2 <- !groups %in% groups[split$train.2]
   datTab[!score.1, "score.1"] <- NA
   datTab[!score.2, "score.2"] <- NA
   orientation.1 <- trainingRows & !is.na(datTab$score.1)
@@ -2009,7 +1807,8 @@ crossfitGroupId <- function(datTab, splitBy) {
 makeCrossfitSplit <- function(datTab,
                               sampleNo = 20000,
                               splitBy = NULL,
-                              seed = 1) {
+                              seed = 1,
+                              eligible = NULL) {
   n <- nrow(datTab)
 
   if (n < 2) {
@@ -2105,6 +1904,13 @@ makeCrossfitSplit <- function(datTab,
       stratum.fold.sizes[destination] <-
         stratum.fold.sizes[destination] + group.size
     }
+  }
+
+  # Assign groups on the complete population before restricting training.
+  if (!is.null(eligible)) {
+    group.rows <- lapply(group.rows, function(i) i[eligible[i]])
+    retained <- names(group.rows)[lengths(group.rows) > 0]
+    fold.groups <- lapply(fold.groups, intersect, y = retained)
   }
 
   limit.fold <- function(groups) {

@@ -156,10 +156,14 @@ For a completely automatic analysis, use:
 ribo_training <- trainCrosslinkScore(ribo, targetER = 0.01)
 ```
 
-The fully automatic run on this bundled dataset selects a Score.Diff
-prefilter of `0` and linear cost `0.001`. The executable README pins
-those validated choices to avoid repeating the exploratory prefilter and
-cost grids every time the documentation is rebuilt:
+The example uses the original 0.1.0 settings of cutoff `0` and cost `0.001`.
+Automatic screening now compares training cutoffs 0 through 30 in steps of
+5 on the full scored input. When multiple cutoffs reach 95% of the best
+first-split recovery, Touchstone averages cross-fitted CSM scores across
+splits before selecting the best CSM per residue pair. Among cutoffs within
+1% of the best ensemble recovery at the requested FDR and surrounding grid,
+it prefers the smallest range of split objectives, then the lowest cutoff.
+Inspect `training$prefilter` for the grid, splits, ensembles and rankings.
 
 ``` r
 ribo_training <- trainCrosslinkScore(
@@ -269,11 +273,11 @@ product-ion cleavage positions when those annotations are available:
 ribo_report <- classifyCrosslinkResults(ribo_urp)
 
 ribo_report$polishingAudit
-#> # A tibble: 2 × 7
-#>   rule      value                                   before after removed applied reason
-#>   <chr>     <chr>                                    <int> <int>   <int> <lgl>   <chr>
-#> 1 minIons   3                                        58987 32576   26411 TRUE    <NA>
-#> 2 threshold intraThresh=-0.18368, interThresh=1.168  32576  3347   29229 TRUE    <NA>
+#> # A tibble: 3 × 7
+#>   rule                 value                                   before after removed applied reason
+#> 1 minIons              3                                        58987 32576   26411 TRUE    <NA>
+#> 2 fallbackMinScoreDiff 5                                        32576 32576       0 FALSE   Product-ion evidence was available; fallback not needed
+#> 3 threshold            intraThresh=-0.18368, interThresh=1.168  32576  3347   29229 TRUE    <NA>
 
 ribo_classification_summary <- countDecoys(ribo_report)
 
@@ -334,9 +338,10 @@ ribo_stringent <- classifyCrosslinkResults(
 )
 ```
 
-If product-ion annotations are absent, `fallbackMinScoreDiff` can be
-supplied alongside `minIons`; Touchstone records whether the ion rule,
-fallback, or neither was applied.
+When ion count columns are absent, the default reporting policy applies
+`Score.Diff >= 5`. Individual missing annotations in present columns still
+count as zero evidence. Use `polishing = list(minIons = 3)` to disable the
+fallback or `polishing = NULL` to disable polishing.
 
 ### 6. Change the reporting level
 

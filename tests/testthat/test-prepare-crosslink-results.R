@@ -431,9 +431,9 @@ test_that("default classification requires three cleavages per peptide", {
   result <- classifyCrosslinkResults(prepared, thresholds = -100)
 
   expect_identical(result$stage, "polished")
-  expect_identical(result$settings$polishing, list(minIons = 3))
-  expect_identical(result$polishingAudit$rule, c("minIons", "threshold"))
-  expect_identical(result$polishingAudit$removed, c(1L, 0L))
+  expect_identical(result$settings$polishing, list(minIons = 3, fallbackMinScoreDiff = 5))
+  expect_identical(result$polishingAudit$rule, c("minIons", "fallbackMinScoreDiff", "threshold"))
+  expect_identical(result$polishingAudit$removed, c(1L, 0L, 0L))
 })
 
 test_that("stored manual thresholds remain authoritative during polishing", {
@@ -449,6 +449,16 @@ test_that("stored manual thresholds remain authoritative during polishing", {
 
   expect_identical(result$thresholds, prepared$thresholds)
   expect_identical(result$settings$thresholdSource, "manual")
+})
+
+test_that("default fallback retains the boundary only when ions are absent", {
+  csms <- make_results_test_training()$recommended$CSMs
+  csms$Score.Diff <- c(4, 5, 6, 7)
+  prepared <- prepareCrosslinkResults(csms, thresholds = -100, scalingFactor = 1)
+  expect_warning(out <- classifyCrosslinkResults(prepared), "minIons")
+  expect_equal(out$polishingAudit$removed[2], 1)
+  expect_true(out$polishingAudit$applied[2])
+  expect_equal(out$settings$polishing$fallbackMinScoreDiff, 5)
 })
 
 test_that("Score.Diff fallback is used only when ion columns are unavailable", {
@@ -523,5 +533,5 @@ test_that("polishing precedes modelled reporting thresholds", {
 
   expect_identical(result$settings$thresholdSource, "polished-modelled")
   expect_identical(max(observed$data$numCSM), 1L)
-  expect_identical(result$polishingAudit$rule, c("minIons", "threshold"))
+  expect_identical(result$polishingAudit$rule, c("minIons", "fallbackMinScoreDiff", "threshold"))
 })
