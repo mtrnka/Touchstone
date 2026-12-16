@@ -16,7 +16,8 @@ buildSVM(
   splitBy = NULL,
   trainingRows = NULL,
   verbose = FALSE,
-  ...
+  ...,
+  fastLinear = TRUE
 )
 }
 \arguments{
@@ -46,6 +47,10 @@ by both models unless its cross-fitting group was used by one model.}
 \item{verbose}{Print training-data diagnostics.}
 
 \item{...}{paramters passed to \code{e1071:svm()} function}
+
+\item{fastLinear}{Use direct linear decision scores for dense binary SVMs.
+Defaults to TRUE. Set to FALSE for standard prediction. Rounding can affect ties.
+Other kernels continue to use the standard prediction method.}
 }
 \value{
 A data frame, one column larger than the input containing the new score.

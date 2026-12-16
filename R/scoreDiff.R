@@ -24,9 +24,11 @@ scoreDiffRecovery <- function(curve, grid) {
 }
 
 screenScoreDiff <- function(datTab, sd, seed, grid, targetER, params, scoreName,
-                            scalingFactor, sampleNo, cost, splitBy, verbose) {
+                            scalingFactor, sampleNo, cost, splitBy, verbose,
+                            cache = NULL, fastLinear = TRUE) {
   rows <- !is.na(datTab$Score.Diff) & datTab$Score.Diff >= sd
-  support <- assessScoreDiffPrefilter(datTab[rows, , drop = FALSE])
+  support.columns <- intersect(names(datTab), c("Score.Diff", "Decoy2"))
+  support <- assessScoreDiffPrefilter(datTab[rows, support.columns, drop = FALSE])
   result <- tibble::tibble(
     sd.thresh = sd, seed = if (is.null(seed)) NA_integer_ else seed,
     cost = cost, n.total = support$total, n.target = support$target,
@@ -43,7 +45,7 @@ screenScoreDiff <- function(datTab, sd, seed, grid, targetER, params, scoreName,
     return(result)
   }
   tryCatch({
-    split <- makeCrossfitSplit(datTab, sampleNo, splitBy, seed, eligible = rows)
+    split <- makeCrossfitSplit(datTab, sampleNo, splitBy, seed, eligible = rows, cache = cache)
     labels <- datTab$Decoy2
     result$target1 <- sum(labels[split$train.1] == "Target")
     result$decoy1 <- sum(labels[split$train.1] == "Decoy")
@@ -54,7 +56,8 @@ screenScoreDiff <- function(datTab, sd, seed, grid, targetER, params, scoreName,
     }
     result$valid.training <- TRUE
     scored <- scoreCrossfit(datTab, params, scoreName, rows, split,
-                            verbose = verbose, cost = cost, kernel = "linear")
+                            verbose = verbose, cost = cost, kernel = "linear",
+                            fastLinear = fastLinear)
     if (any(!is.finite(scored[[scoreName]]))) stop("Non-finite scores")
     result$rowsScored <- nrow(scored)
     result$scores <- list(scored[[scoreName]])
@@ -100,7 +103,8 @@ measureScoreDiff <- function(scored, result, grid, targetER, scoreName, scalingF
 
 chooseScoreDiffPrefilter <- function(datTab, sd_values, targetER, params,
                                      scoreName, scalingFactor, sampleNo, cost,
-                                     repeats, seed, splitBy, verbose) {
+                                     repeats, seed, splitBy, verbose, workers = 1L,
+                                     fastLinear = TRUE) {
   if (!is.numeric(sd_values) || !length(sd_values) || any(!is.finite(sd_values))) {
     stop("sd_values must contain finite numeric cutoffs.", call. = FALSE)
   }
@@ -108,11 +112,34 @@ chooseScoreDiffPrefilter <- function(datTab, sd_values, targetER, params,
   # Even an unseeded single run needs one shared partition across cutoffs.
   if (is.null(seed)) seed <- sample.int(.Machine$integer.max, 1)
   datTab$massError <- abs(datTab$ppm - mean(datTab$ppm))
+  splitBy <- resolveCrossfitColumns(datTab, splitBy)
+  if (is.character(params)) {
+    # Keep all rows, but avoid copying annotations into each screening fit.
+    fields <- c(params, splitBy, "Score.Diff", "Decoy", "Decoy2", "xlinkClass",
+                "xlinkedResPair", "xlinkedProtPair", "ppm", "massError")
+    datTab <- datTab[, intersect(names(datTab), fields), drop = FALSE]
+  }
+  cache <- new.env(parent = emptyenv())
   evaluate <- function(values, split.seed) {
-    purrr::map_dfr(values, function(sd) {
-      screenScoreDiff(datTab, sd, split.seed, grid, targetER, params, scoreName,
-                      scalingFactor, sampleNo, cost, splitBy, verbose)
+    if (workers > 1L && length(values) > 1L) {
+      # Populate the read-only partition before fork. Invalid splits are
+      # diagnosed per candidate below, just as in serial screening.
+      tryCatch(makeCrossfitSplit(datTab, sampleNo, splitBy, split.seed,
+                                 cache = cache, prepareOnly = TRUE),
+               error = function(e) NULL)
+    }
+    rows <- trainingMap(values, workers, function(sd) {
+      if (verbose) message("Screening Score.Diff >= ", sd, " with seed ", split.seed)
+      if (verbose) started <- proc.time()[["elapsed"]]
+      result <- screenScoreDiff(datTab, sd, split.seed, grid, targetER, params, scoreName,
+                                scalingFactor, sampleNo, cost, splitBy, verbose, cache, fastLinear)
+      if (verbose) {
+        message("  ", if (result$valid.result) "Scored" else result$error,
+                " (", round(proc.time()[["elapsed"]] - started, 2), " seconds)")
+      }
+      result
     })
+    dplyr::bind_rows(rows)
   }
   first <- evaluate(sort(unique(sd_values)), seed)
   inter <- any(first$valid.result & first$interHits > 0)
@@ -129,6 +156,7 @@ chooseScoreDiffPrefilter <- function(datTab, sd_values, targetER, params,
     best <- max(first[[metric]][valid])
     contenders <- first$sd.thresh[valid & reaches(first[[metric]], best, 0.95)]
   }
+  first$scores[!first$sd.thresh %in% contenders] <- list(NULL)
   splits <- first
   if (length(contenders) > 1 && repeats > 1) {
     extra <- purrr::map_dfr(seq_len(repeats - 1L), function(i) {

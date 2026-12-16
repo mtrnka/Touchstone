@@ -21,7 +21,8 @@ tuneSVM.helper(
   splitBy = NULL,
   trainingRows = NULL,
   compact = FALSE,
-  verbose = FALSE
+  verbose = FALSE,
+  fastLinear = TRUE
 )
 }
 \arguments{
@@ -57,6 +58,10 @@ fitting. Every row in \code{datTab} is still scored.}
 vector and audit data instead of complete duplicated CSM and URP tables.}
 
 \item{verbose}{Print training diagnostics.}
+
+\item{fastLinear}{Use direct linear decision scores for dense binary SVMs.
+Defaults to TRUE. Set to FALSE for standard prediction. Rounding can affect ties.
+Other kernels continue to use the standard prediction method.}
 }
 \value{
 A list containing the trained data at CSM and URP levels, score thresholds

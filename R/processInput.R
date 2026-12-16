@@ -247,7 +247,12 @@ calculateDecoys <- function(datTab) {
 #' @return A data frame
 #' @export
 #'
-calculatePairs <- function(datTab, scalingFactor = the$decoyScalingFactor){
+calculatePairs <- function(datTab, scalingFactor = the$decoyScalingFactor) {
+  calculatePairData(datTab, support = TRUE, ions = TRUE)
+}
+
+# Use the same canonical pair definitions during training and reporting.
+calculatePairData <- function(datTab, support, ions, workers = 1L) {
   datTab <- datTab %>%
     mutate(
       Acc.1 = as.character(.data$Acc.1),
@@ -295,6 +300,36 @@ calculatePairs <- function(datTab, scalingFactor = the$decoyScalingFactor){
   datTab$xlinkedResPair <- as.factor(datTab$xlinkedResPair)
   datTab$xlinkedProtPair <- as.factor(datTab$xlinkedProtPair)
   datTab$xlinkedPepPair <- as.factor(datTab$xlinkedPepPair)
+  # Reporting discards the training weights. Missing Score.Diff values
+  # affect the historical max-per-pair selection, so retain that path there.
+  if (support || is.null(datTab$Score.Diff) || anyNA(datTab$Score.Diff) ||
+      dplyr::is_grouped_df(datTab) || inherits(datTab, "rowwise_df")) {
+    datTab <- addPairSupport(datTab)
+  } else {
+    datTab <- addXlinkCount(tibble::as_tibble(datTab))
+  }
+  if ("Module.1" %in% names(datTab) & "Module.2" %in% names(datTab)) {
+    datTab <- datTab %>%
+      mutate(Module.1 = as.character(.data$Module.1),
+             Module.2 = as.character(.data$Module.2))
+    mods <- unique(c(datTab$Module.1, datTab$Module.2)) %>% stringr::str_sort()
+    datTab <- datTab %>%
+      mutate(xlinkedModulPair = ifelse(.data$Module.1 <= .data$Module.2,
+                                       stringr::str_c(.data$Module.1, .data$Module.2, sep="::"),
+                                       stringr::str_c(.data$Module.2, .data$Module.1, sep="::"))
+      ) %>%
+      mutate(xlinkedModulPair = forcats::as_factor(.data$xlinkedModulPair),
+             Module.1 = factor(.data$Module.1, levels = mods),
+             Module.2 = factor(.data$Module.2, levels = mods)) #%>%
+    #         add_count(xlinkedModulPair, name="numMPSM")
+  }
+  if (ions && all(c("MSMS.Ions.1", "MSMS.Ions.2") %in% names(datTab))) {
+    datTab <- productIonFeatures(datTab, workers)
+  }
+  return(datTab)
+}
+
+addPairSupport <- function(datTab) {
   datTab$.evidenceWeight <- crosslinkEvidenceWeight(datTab$Score.Diff)
   datTab <- datTab %>%
     add_count(.data$xlinkedResPair, name="numCSM") %>%
@@ -333,25 +368,7 @@ calculatePairs <- function(datTab, scalingFactor = the$decoyScalingFactor){
     by = c("xlinkedProtPair", "xlinkedResPair")
   ) %>%
     select(-".evidenceWeight")
-  if ("Module.1" %in% names(datTab) & "Module.2" %in% names(datTab)) {
-    datTab <- datTab %>%
-      mutate(Module.1 = as.character(.data$Module.1),
-             Module.2 = as.character(.data$Module.2))
-    mods <- unique(c(datTab$Module.1, datTab$Module.2)) %>% stringr::str_sort()
-    datTab <- datTab %>%
-      mutate(xlinkedModulPair = ifelse(.data$Module.1 <= .data$Module.2,
-                                       stringr::str_c(.data$Module.1, .data$Module.2, sep="::"),
-                                       stringr::str_c(.data$Module.2, .data$Module.1, sep="::"))
-      ) %>%
-      mutate(xlinkedModulPair = forcats::as_factor(.data$xlinkedModulPair),
-             Module.1 = factor(.data$Module.1, levels = mods),
-             Module.2 = factor(.data$Module.2, levels = mods)) #%>%
-    #         add_count(xlinkedModulPair, name="numMPSM")
-  }
-  if ("MSMS.Ions.1" %in% names(datTab) & "MSMS.Ions.2" %in% names(datTab)) {
-    datTab <- calculateProductIons(datTab)
-  }
-  return(datTab)
+  datTab
 }
 
 crosslinkEvidenceWeight <- function(scoreDiff,
@@ -374,6 +391,18 @@ crosslinkEvidenceWeight <- function(scoreDiff,
 #' @export
 #'
 addXlinkCount <- function(datTab) {
+  # calculatePairs has already encoded both keys as factors. Count each
+  # distinct (protein pair, residue pair) once, including decoy mappings.
+  res <- datTab$xlinkedResPair
+  prot <- datTab$xlinkedProtPair
+  if (is.factor(res) && is.factor(prot) && !anyNA(res) && !anyNA(prot) &&
+      !dplyr::is_grouped_df(datTab) && !inherits(datTab, "rowwise_df") &&
+      !"numURP" %in% names(datTab)) {
+    distinct <- dplyr::distinct(datTab, .data$xlinkedProtPair, .data$xlinkedResPair)
+    datTab$numCSM <- tabulate(res, nlevels(res))[res]
+    datTab$numURP <- tabulate(distinct$xlinkedProtPair, nlevels(prot))[prot]
+    return(invisible(datTab))
+  }
   datTab <- datTab %>%
     add_count(.data$xlinkedResPair, name="numCSM")
   uniqueProtCount <- datTab %>%
@@ -632,46 +661,17 @@ getProductIonMatches <- function(msms.ions, pep.len, max_missing = 1) {
     return(empty_result())
   }
 
-  # Strict contiguous ladders
-  strict_groups <- split(
-    ion_indicies,
-    cumsum(c(1, diff(ion_indicies) != 1))
-  )
-
-  longest_ladder <- max(lengths(strict_groups))
-
-  # Gapped ladder:
-  # Find the longest observed run where the span contains <= max_missing missing bond indices.
+  # A gap never shrinks when extending the right edge. Advance the left
+  # edge until the window fits. Only the best observed count is returned.
+  longest_ladder <- max(diff(c(0L, which(diff(ion_indicies) != 1), length(ion_indicies))))
   best_observed <- 1
-  best_span <- 1
-  best_missing <- 0
-  best_density <- 1
-
-  for (i in seq_along(ion_indicies)) {
-    for (j in i:length(ion_indicies)) {
-
-      observed <- j - i + 1
-      span <- ion_indicies[j] - ion_indicies[i] + 1
-      missing <- span - observed
-
-      if (missing <= max_missing) {
-        density <- observed / span
-
-        # Prefer more observed ions.
-        # If tied, prefer longer span.
-        # If still tied, prefer higher density.
-        if (
-          observed > best_observed ||
-          (observed == best_observed && span > best_span) ||
-          (observed == best_observed && span == best_span && density > best_density)
-        ) {
-          best_observed <- observed
-          best_span <- span
-          best_missing <- missing
-          best_density <- density
-        }
-      }
+  left <- 1L
+  for (right in seq_along(ion_indicies)) {
+    while (left < right &&
+           ion_indicies[right] - ion_indicies[left] - (right - left) > max_missing) {
+      left <- left + 1L
     }
+    best_observed <- max(best_observed, right - left + 1)
   }
 
   list(
@@ -695,15 +695,45 @@ getProductIonMatches <- function(msms.ions, pep.len, max_missing = 1) {
 #' @export
 #'
 calculateProductIons <- function(datTab) {
-  datTab <- datTab %>%
-    mutate(
-      numProdIons.1 = purrr::map2_int(.data$MSMS.Ions.1, .data$Len.Pep.1, function(x,y) getProductIonMatches(x,y)$n_bonds_observed),
-      numProdIons.2 = purrr::map2_int(.data$MSMS.Ions.2, .data$Len.Pep.2, function(x,y) getProductIonMatches(x,y)$n_bonds_observed),
-      ladderLen.1 = purrr::map2_int(.data$MSMS.Ions.1, .data$Len.Pep.1, function(x,y) getProductIonMatches(x,y)$longest_gapped_ladder_observed),
-      ladderLen.2 = purrr::map2_int(.data$MSMS.Ions.2, .data$Len.Pep.2, function(x,y) getProductIonMatches(x,y)$longest_gapped_ladder_observed),
-      Perc.Ladder.1 = purrr::map2_dbl(.data$MSMS.Ions.1, .data$Len.Pep.1, function(x,y) getProductIonMatches(x,y)$Perc.Gapped.Ladder),
-      Perc.Ladder.2 = purrr::map2_dbl(.data$MSMS.Ions.2, .data$Len.Pep.2, function(x,y) getProductIonMatches(x,y)$Perc.Gapped.Ladder)
-      )
+  productIonFeatures(datTab, 1L)
+}
+
+productIonFeatures <- function(datTab, workers) {
+  # All three features come from the same match. Peptide length is part
+  # of the key because it determines C-terminal cleavage positions.
+  features <- function(ions, len) {
+    keys <- tibble::tibble(ions = ions, len = len)
+    groups <- dplyr::group_indices(dplyr::group_by(keys, .data$ions, .data$len))
+    unique.rows <- match(seq_len(max(c(0L, groups))), groups)
+    measure <- function(i) {
+      matches <- getProductIonMatches(ions[[i]], len[[i]])
+      c(matches$n_bonds_observed, matches$longest_gapped_ladder_observed,
+        matches$Perc.Gapped.Ladder)
+    }
+    # Partition unique keys, not spectra, and return only three numbers per key.
+    n <- length(unique.rows)
+    if (workers == 1L || n < 2L) {
+      values <- vapply(unique.rows, measure, numeric(3))
+    } else {
+      chunks <- min(workers, n)
+      parts <- workerMap(seq_len(chunks), workers, function(j) {
+        first <- floor((j - 1) * n / chunks) + 1
+        last <- floor(as.double(j) * n / chunks)
+        vapply(unique.rows[first:last], measure, numeric(3))
+      }, "Product ion")
+      values <- do.call(cbind, parts)
+    }
+    values[, groups, drop = FALSE]
+  }
+  first <- features(datTab$MSMS.Ions.1, datTab$Len.Pep.1)
+  second <- features(datTab$MSMS.Ions.2, datTab$Len.Pep.2)
+  datTab$numProdIons.1 <- as.integer(first[1, ])
+  datTab$numProdIons.2 <- as.integer(second[1, ])
+  datTab$ladderLen.1 <- as.integer(first[2, ])
+  datTab$ladderLen.2 <- as.integer(second[2, ])
+  datTab$Perc.Ladder.1 <- first[3, ]
+  datTab$Perc.Ladder.2 <- second[3, ]
+  datTab
 }
 
 #' Exclude crosslinks or CSMs below a threshold number of bond cleavages matched per peptide.
@@ -763,8 +793,18 @@ bestPair <- function(datTab,
                      retainGroups = TRUE) {
   summarizationVar <- ensym(summarizationVar)
   classifier <- ensym(classifier)
-  datTab %>%
-    group_by(!!summarizationVar, .add = retainGroups) %>%
+  grouped <- group_by(datTab, !!summarizationVar, .add = retainGroups)
+  scores <- datTab[[rlang::as_name(classifier)]]
+  if (!dplyr::is_grouped_df(datTab) && !inherits(datTab, "rowwise_df") &&
+      is.numeric(scores) && !anyNA(scores)) {
+    # Preserve dplyr group order and the first input row for tied maxima.
+    # Rank only indices, then subset the wide table once.
+    groups <- dplyr::group_indices(grouped)
+    ranked <- order(groups, -scores, method = "radix")
+    winners <- ranked[!duplicated(groups[ranked])]
+    return(dplyr::slice(dplyr::ungroup(grouped), winners))
+  }
+  grouped %>%
     filter(n() > 0) %>%
     filter(!!classifier == max(!!classifier)) %>%
     slice(1) %>%

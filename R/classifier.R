@@ -67,6 +67,12 @@
 #' @param splitBy Character vector naming columns whose rows must remain together
 #'   during cross-fitting. The default uses residue pairs when available, then a
 #'   spectrum identifier, and finally individual rows.
+#' @param workers Maximum number of concurrent fits on one host. Defaults to
+#'   1. Larger values require a fixed seed and a noninteractive Unix R session
+#'   (e.g. Rscript on macOS or Linux). Stay within your CPU and memory allocation.
+#' @param fastLinear Use direct linear decision scores for dense binary SVMs.
+#'   Defaults to TRUE. Set to FALSE for standard prediction. Rounding can affect ties.
+#'   Other kernels continue to use the standard prediction method.
 #' @param verbose Print progress and the candidate table.
 #' @seealso [tuneSVM()], [tuneSVM.helper()], [buildSVM()]
 #' @returns A `touchstone_training` object containing the recommended linear
@@ -114,7 +120,10 @@ trainCrosslinkScore <- function(datTab,
                                 seed = 1,
                                 ensembleRepeats = 3,
                                 splitBy = NULL,
-                                verbose = FALSE) {
+                                verbose = FALSE,
+                                workers = 1L,
+                                fastLinear = TRUE) {
+  workers <- trainingWorkers(workers, seed)
   datTab <- dplyr::ungroup(datTab)
 
   if (length(ensembleRepeats) != 1 || !is.finite(ensembleRepeats) ||
@@ -220,6 +229,8 @@ trainCrosslinkScore <- function(datTab,
       repeats = ensembleRepeats,
       seed = seed,
       splitBy = splitBy,
+      workers = workers,
+      fastLinear = fastLinear,
       verbose = verbose
     )
 
@@ -246,6 +257,8 @@ trainCrosslinkScore <- function(datTab,
                    splitBy = splitBy,
                    trainingRows = training.rows,
                    compact = TRUE,
+                   workers = workers,
+                   fastLinear = fastLinear,
                    verbose = verbose)
   tuned.parse <- tuned %>%
     purrr::imap_dfr(function(x,i) {
@@ -372,6 +385,8 @@ trainCrosslinkScore <- function(datTab,
       sampleNo = sampleNo,
       seed = seed,
       ensembleRepeats = ensembleRepeats,
+      workers = workers,
+      fastLinear = fastLinear,
       splitBy = splitBy,
       trainingRows = training.rows,
       verbose = verbose
@@ -382,7 +397,7 @@ trainCrosslinkScore <- function(datTab,
     print(tuned.parse)
   }
 
-  structure(
+  training <- structure(
     list(
       recommended = materialize(recommended.index),
       recommendedRadial = materialize(recommended.radial.index),
@@ -436,6 +451,8 @@ trainCrosslinkScore <- function(datTab,
     ),
     class = "touchstone_training"
   )
+  training$settings$fastLinear <- fastLinear
+  training
 }
 
 #' Print a Touchstone training result
@@ -1259,6 +1276,12 @@ assessScoreDiffPrefilter <- function(datTab,
 #'   during cross-fitting.
 #' @param trainingRows Optional logical vector selecting rows eligible for SVM
 #'   fitting. Every row in `datTab` is still scored.
+#' @param workers Maximum number of concurrent fits on one host. Defaults to
+#'   1. Larger values require a fixed seed and a noninteractive Unix R session
+#'   (e.g. Rscript on macOS or Linux). Stay within your CPU and memory allocation.
+#' @param fastLinear Use direct linear decision scores for dense binary SVMs.
+#'   Defaults to TRUE. Set to FALSE for standard prediction. Rounding can affect ties.
+#'   Other kernels continue to use the standard prediction method.
 #' @param verbose Print training diagnostics.
 #' @param compact Retain candidate scores and audit information without
 #'   duplicating the complete CSM and URP tables. Used by
@@ -1279,25 +1302,30 @@ tuneSVM <- function(datTab,
                     splitBy = NULL,
                     trainingRows = NULL,
                     compact = FALSE,
-                    verbose = FALSE) {
+                    verbose = FALSE,
+                    workers = 1L,
+                    fastLinear = TRUE) {
+  workers <- trainingWorkers(workers, seed)
   param_grid <- makeSVMParameterGrid(
     cost_values = cost_values,
     gamma_values = gamma_values,
     kernels = kernels
   )
 
-  tuned <- purrr::pmap(param_grid, function(cost, gamma, kernel) {
+  tuned <- trainingMap(seq_len(nrow(param_grid)), workers, function(i) {
     tuneSVM.helper(datTab=datTab,
                    targetER=targetER,
                    params=params,
                    scoreName=scoreName,
                    scalingFactor = scalingFactor,
                    sampleNo = sampleNo,
-                   cost, gamma, kernel,
+                   cost = param_grid$cost[i], gamma = param_grid$gamma[i],
+                   kernel = param_grid$kernel[i],
                    seed = seed,
                    splitBy = splitBy,
                    trainingRows = trainingRows,
                    compact = compact,
+                   fastLinear = fastLinear,
                    verbose = verbose)
   })
   return(tuned)
@@ -1354,6 +1382,9 @@ makeSVMParameterGrid <- function(cost_values,
 #'   during cross-fitting.
 #' @param trainingRows Optional logical vector selecting rows eligible for SVM
 #'   fitting. Every row in `datTab` is still scored.
+#' @param fastLinear Use direct linear decision scores for dense binary SVMs.
+#'   Defaults to TRUE. Set to FALSE for standard prediction. Rounding can affect ties.
+#'   Other kernels continue to use the standard prediction method.
 #' @param verbose Print training diagnostics.
 #' @param compact Return a memory-efficient candidate containing its score
 #'   vector and audit data instead of complete duplicated CSM and URP tables.
@@ -1374,7 +1405,8 @@ tuneSVM.helper <- function(datTab,
                            splitBy = NULL,
                            trainingRows = NULL,
                            compact = FALSE,
-                           verbose = FALSE) {
+                           verbose = FALSE,
+                           fastLinear = TRUE) {
   kernel <- match.arg(kernel, c("linear", "radial"))
   if (kernel == "radial" &&
       (length(gamma) != 1 || !is.finite(gamma) || gamma <= 0)) {
@@ -1390,6 +1422,7 @@ tuneSVM.helper <- function(datTab,
     splitBy = splitBy,
     trainingRows = trainingRows,
     verbose = verbose,
+    fastLinear = fastLinear,
     cost = cost,
     kernel = kernel
   )
@@ -1512,7 +1545,9 @@ ensembleRecommendedSVMFit <- function(fit,
                                       ensembleRepeats,
                                       splitBy,
                                       trainingRows,
-                                      verbose = FALSE) {
+                                      verbose = FALSE,
+                                      workers = 1L,
+                                      fastLinear = TRUE) {
   ensembleRepeats <- as.integer(ensembleRepeats)
   fit <- materializeSVMFit(fit, datTab, scoreName = scoreName)
   seeds <- if (ensembleRepeats == 1) {
@@ -1538,16 +1573,18 @@ ensembleRecommendedSVMFit <- function(fit,
     splitBy = splitBy,
     trainingRows = trainingRows,
     verbose = verbose,
+    fastLinear = fastLinear,
     cost = fit$cost,
     kernel = fit$kernel
   )
   if (identical(fit$kernel, "radial")) svm.args$gamma <- fit$gamma
 
-  for (i in seq.int(2L, ensembleRepeats)) {
-    svm.args$seed <- seeds[[i]]
+  # Seed one was already scored during tuning.
+  score.repeats[-1L] <- trainingMap(seeds[-1L], workers, function(s) {
+    svm.args$seed <- s
     scored <- do.call(buildSVM, svm.args)
-    score.repeats[[i]] <- scored[[scoreName]]
-  }
+    scored[[scoreName]]
+  })
   score.matrix <- do.call(cbind, score.repeats)
   averaged.score <- rowMeans(score.matrix, na.rm = TRUE)
   if (any(!is.finite(averaged.score))) {
@@ -1665,6 +1702,9 @@ ensembleRecommendedSVMFit <- function(fit,
 #' @param trainingRows Optional logical vector selecting rows eligible for SVM
 #'   fitting. Every row is scored. A row outside the training subset is scored
 #'   by both models unless its cross-fitting group was used by one model.
+#' @param fastLinear Use direct linear decision scores for dense binary SVMs.
+#'   Defaults to TRUE. Set to FALSE for standard prediction. Rounding can affect ties.
+#'   Other kernels continue to use the standard prediction method.
 #' @param verbose Print training-data diagnostics.
 #' @param ... paramters passed to `e1071:svm()` function
 #' @seealso [trainCrosslinkScore()], [tuneSVM.helper()], [tuneSVM()]
@@ -1679,10 +1719,13 @@ buildSVM <- function(datTab,
                      splitBy = NULL,
                      trainingRows = NULL,
                      verbose = FALSE,
-                     ...) {
+                     ..., fastLinear = TRUE) {
   datTab$massError <- abs(datTab$ppm - mean(datTab$ppm))
   trainingRows <- normalizeTrainingRows(trainingRows, nrow(datTab))
-  training.data <- datTab[trainingRows, , drop = FALSE]
+  # Only grouping columns and outcome labels are needed to assign folds.
+  splitBy <- resolveCrossfitColumns(datTab, splitBy)
+  group.columns <- intersect(names(datTab), c(splitBy, "Decoy2"))
+  training.data <- datTab[trainingRows, group.columns, drop = FALSE]
   split <- makeCrossfitSplit(
     training.data,
     sampleNo = sampleNo,
@@ -1692,13 +1735,15 @@ buildSVM <- function(datTab,
   positions <- which(trainingRows)
   split$train.1 <- positions[split$train.1]
   split$train.2 <- positions[split$train.2]
-  scoreCrossfit(datTab, params, scoreName, trainingRows, split, showTab, verbose, ...)
+  scoreCrossfit(datTab, params, scoreName, trainingRows, split, showTab, verbose, ...,
+                fastLinear = fastLinear)
 }
 
 scoreCrossfit <- function(datTab, params, scoreName, trainingRows, split,
-                          showTab = FALSE, verbose = FALSE, ...) {
-  train.1 <- datTab[split$train.1, ]
-  train.2 <- datTab[split$train.2, ]
+                          showTab = FALSE, verbose = FALSE, ..., fastLinear = TRUE) {
+  columns <- if (is.character(params)) union(params, "Decoy2") else names(datTab)
+  train.1 <- datTab[split$train.1, columns, drop = FALSE]
+  train.2 <- datTab[split$train.2, columns, drop = FALSE]
   wghts.1 <- numeric(0)
   wghts.2 <- numeric(0)
   wghts.1["Target"] <- table(train.1$Decoy2)["Decoy"] / sum(table(train.1$Decoy2),na.rm=T)
@@ -1731,13 +1776,19 @@ scoreCrossfit <- function(datTab, params, scoreName, trainingRows, split,
                       class.weights=wghts.2,
                       ...
   )
-  p.1 <- stats::predict(fit.1, subset(datTab, select=params),decision.values=T)
-  p.2 <- stats::predict(fit.2, subset(datTab, select=params),decision.values=T)
-  datTab$score.1 = as.numeric(attr(p.1, "decision.values"))
-  datTab$score.2 = as.numeric(attr(p.2, "decision.values"))
-  groups <- crossfitGroupId(datTab, split$splitBy)
-  score.1 <- !groups %in% groups[split$train.1]
-  score.2 <- !groups %in% groups[split$train.2]
+  features <- subset(datTab, select = params)
+  datTab$score.1 <- svmDecisionScores(fit.1, features, fastLinear)
+  datTab$score.2 <- svmDecisionScores(fit.2, features, fastLinear)
+  if (length(split$score.1) == nrow(datTab)) {
+    score.1 <- split$score.1
+    score.2 <- split$score.2
+  } else {
+    # buildSVM partitions a training subset. Exclude its URPs even on
+    # below-cutoff rows in the original data.
+    groups <- crossfitGroupId(datTab, split$splitBy)
+    score.1 <- !groups %in% groups[split$train.1]
+    score.2 <- !groups %in% groups[split$train.2]
+  }
   datTab[!score.1, "score.1"] <- NA
   datTab[!score.2, "score.2"] <- NA
   orientation.1 <- trainingRows & !is.na(datTab$score.1)
@@ -1756,7 +1807,16 @@ scoreCrossfit <- function(datTab, params, scoreName, trainingRows, split,
   if (is.finite(correlation.2) && correlation.2 < 0) {
     datTab$score.2 <- -1 * datTab$score.2
   }
-  datTab[[scoreName]] <- purrr::map2_dbl(datTab$score.1, datTab$score.2, function(x, y) mean(c(x, y), na.rm=T))
+  # A single held-out prediction needs no averaging. For two predictions,
+  # preserve mean()'s rounding correction, which can change threshold ties.
+  left <- datTab$score.1
+  right <- datTab$score.2
+  both <- which(!is.na(left) & !is.na(right))
+  scores <- left
+  scores[is.na(left)] <- right[is.na(left)]
+  scores[is.na(left) & is.na(right)] <- NaN
+  scores[both] <- vapply(both, function(i) mean.default(c(left[i], right[i])), numeric(1))
+  datTab[[scoreName]] <- scores
   if (showTab) {
     tab <- table(datTab$Decoy2, datTab[[scoreName]] > 0)
     print(tab)
@@ -1795,32 +1855,23 @@ crossfitGroupId <- function(datTab, splitBy) {
   if (length(splitBy) == 0) {
     return(as.character(seq_len(nrow(datTab))))
   }
-  group.parts <- lapply(datTab[splitBy], function(x) {
+  encode <- function(x) {
     x <- as.character(x)
     encoded <- paste0(nchar(enc2utf8(x), type = "bytes"), ":", x)
     encoded[is.na(x)] <- "-1:"
     encoded
-  })
+  }
+  if (length(splitBy) == 1L && is.factor(datTab[[splitBy]])) {
+    x <- datTab[[splitBy]]
+    keys <- encode(levels(x))[as.integer(x)]
+    keys[is.na(keys)] <- "-1:"
+    return(keys)
+  }
+  group.parts <- lapply(datTab[splitBy], encode)
   do.call(paste, c(group.parts, sep = "|"))
 }
 
-makeCrossfitSplit <- function(datTab,
-                              sampleNo = 20000,
-                              splitBy = NULL,
-                              seed = 1,
-                              eligible = NULL) {
-  n <- nrow(datTab)
-
-  if (n < 2) {
-    stop("At least two rows are required for cross-fitting.", call. = FALSE)
-  }
-
-  if (length(sampleNo) != 1 || is.na(sampleNo) || sampleNo < 1) {
-    stop("sampleNo must be one positive number.", call. = FALSE)
-  }
-
-  sampleNo <- as.integer(sampleNo)
-
+resolveCrossfitColumns <- function(datTab, splitBy) {
   if (is.null(splitBy)) {
     splitBy <- dplyr::case_when(
       "xlinkedResPair" %in% names(datTab) ~ list("xlinkedResPair"),
@@ -1834,16 +1885,96 @@ makeCrossfitSplit <- function(datTab,
     )[[1]]
   }
 
+  splitBy
+}
+
+# Compute group membership once per screening population. Preserve the order
+# of the encoded keys used by split() so old seeds still select the same URPs.
+crossfitGroups <- function(datTab, splitBy) {
+  splitBy <- resolveCrossfitColumns(datTab, splitBy)
   group.id <- crossfitGroupId(datTab, splitBy)
 
-  group.rows <- split(seq_len(n), group.id)
-
-  if (length(group.rows) < 2) {
+  id <- factor(group.id)
+  index <- as.integer(id)
+  sizes <- tabulate(index)
+  n.groups <- length(sizes)
+  if (n.groups < 2) {
     stop(
       "Cross-fitting requires at least two distinct groups in splitBy.",
       call. = FALSE
     )
   }
+
+  group.strata <- rep("all", n.groups)
+  if ("Decoy2" %in% names(datTab)) {
+    labels <- as.character(datTab$Decoy2)
+    group.strata <- labels[match(seq_len(n.groups), index)]
+    # Usually one label per URP. Only mixed or missing labels need sorting.
+    mixed <- unique(index[is.na(labels) | is.na(group.strata[index]) |
+                            labels != group.strata[index]])
+    if (length(mixed)) {
+      keep <- index %in% mixed
+      by.group <- split(labels[keep], factor(index[keep], levels = mixed))
+      group.strata[mixed] <- vapply(by.group, function(x) {
+        paste(sort(unique(x)), collapse = "|")
+      }, character(1))
+    }
+  }
+  strata <- split(seq_len(n.groups), group.strata)
+  if ("Decoy2" %in% names(datTab) && any(lengths(strata) < 2)) {
+    sparse.strata <- names(strata)[lengths(strata) < 2]
+    stop(
+      "Cross-fitting requires at least two independent splitBy groups for ",
+      "each outcome. Insufficient groups for: ",
+      paste(sparse.strata, collapse = ", "),
+      ".",
+      call. = FALSE
+    )
+  }
+
+  list(group.id = group.id, index = index, sizes = sizes, strata = strata,
+       group.strata = group.strata, splitBy = splitBy)
+}
+
+assignCrossfitFolds <- function(groups) {
+  # Balance the current stratum first, then the whole fold, breaking ties
+  # in favor of fold 1. Record assignment order for seeded subsampling.
+  sizes <- groups$sizes
+  shuffled <- integer(length(sizes))
+  first <- logical(length(sizes))
+  k <- 0L
+  balance <- 0
+  for (stratum in groups$strata) {
+    local.balance <- 0
+    for (group in stratum[sample.int(length(stratum))]) {
+      k <- k + 1L
+      shuffled[k] <- group
+      first[k] <- local.balance < 0 || (local.balance == 0 && balance <= 0)
+      delta <- if (first[k]) sizes[group] else -sizes[group]
+      balance <- balance + delta
+      local.balance <- local.balance + delta
+    }
+  }
+  list(shuffled[first], shuffled[!first])
+}
+
+makeCrossfitSplit <- function(datTab,
+                              sampleNo = 20000,
+                              splitBy = NULL,
+                              seed = 1,
+                              eligible = NULL,
+                              cache = NULL, prepareOnly = FALSE) {
+  n <- nrow(datTab)
+
+  if (n < 2) {
+    stop("At least two rows are required for cross-fitting.", call. = FALSE)
+  }
+
+  if (length(sampleNo) != 1 || is.na(sampleNo) || sampleNo < 1) {
+    stop("sampleNo must be one positive number.", call. = FALSE)
+  }
+
+  sampleNo <- as.integer(sampleNo)
 
   had.seed <- exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
   if (had.seed) {
@@ -1863,104 +1994,50 @@ makeCrossfitSplit <- function(datTab,
     set.seed(seed)
   }
 
-  fold.groups <- list(character(), character())
-  fold.sizes <- c(0L, 0L)
-
-  group.strata <- if ("Decoy2" %in% names(datTab)) {
-    vapply(group.rows, function(rows) {
-      paste(sort(unique(as.character(datTab$Decoy2[rows]))), collapse = "|")
-    }, character(1))
+  # Private to a single selector call. Replay the RNG state immediately
+  # after shuffling, since each cutoff samples its own eligible groups.
+  if (is.null(cache) || is.null(seed)) cache <- new.env(parent = emptyenv())
+  if (is.null(cache$groups)) cache$groups <- crossfitGroups(datTab, splitBy)
+  groups <- cache$groups
+  if (is.null(cache$folds) || !identical(cache$seed, seed)) {
+    cache$folds <- assignCrossfitFolds(groups)
+    cache$seed <- seed
+    if (!is.null(seed)) cache$rng <- get(".Random.seed", envir = .GlobalEnv)
   } else {
-    stats::setNames(rep("all", length(group.rows)), names(group.rows))
+    assign(".Random.seed", cache$rng, envir = .GlobalEnv)
   }
+  if (prepareOnly) return(invisible(NULL))
+  sizes <- groups$sizes
+  if (!is.null(eligible)) sizes <- tabulate(groups$index[eligible], nbins = length(sizes))
 
-  strata <- split(names(group.rows), group.strata)
-
-  if ("Decoy2" %in% names(datTab) && any(lengths(strata) < 2)) {
-    sparse.strata <- names(strata)[lengths(strata) < 2]
-    stop(
-      "Cross-fitting requires at least two independent splitBy groups for ",
-      "each outcome. Insufficient groups for: ",
-      paste(sparse.strata, collapse = ", "),
-      ".",
-      call. = FALSE
-    )
-  }
-
-  for (stratum.groups in strata) {
-    shuffled.groups <- sample(stratum.groups, length(stratum.groups))
-    stratum.fold.sizes <- c(0L, 0L)
-
-    for (group in shuffled.groups) {
-      smallest.stratum.folds <- which(
-        stratum.fold.sizes == min(stratum.fold.sizes)
-      )
-      destination <- smallest.stratum.folds[
-        which.min(fold.sizes[smallest.stratum.folds])
-      ]
-      fold.groups[[destination]] <- c(fold.groups[[destination]], group)
-      group.size <- length(group.rows[[group]])
-      fold.sizes[destination] <- fold.sizes[destination] + group.size
-      stratum.fold.sizes[destination] <-
-        stratum.fold.sizes[destination] + group.size
-    }
-  }
-
-  # Assign groups on the complete population before restricting training.
-  if (!is.null(eligible)) {
-    group.rows <- lapply(group.rows, function(i) i[eligible[i]])
-    retained <- names(group.rows)[lengths(group.rows) > 0]
-    fold.groups <- lapply(fold.groups, intersect, y = retained)
-  }
-
-  limit.fold <- function(groups) {
-    if (sum(lengths(group.rows[groups])) <= sampleNo) {
-      return(groups)
-    }
-
-    groups.by.stratum <- split(groups, group.strata[groups])
-    groups.by.stratum <- lapply(groups.by.stratum, function(x) {
-      sample(x, length(x))
-    })
-
-    # Retain at least one independent group from every outcome class. This can
-    # exceed sampleNo when a single group is unusually large, but avoids
-    # creating an SVM training subset with a missing class.
-    selected <- vapply(groups.by.stratum, `[[`, character(1), 1)
-    selected.size <- sum(lengths(group.rows[selected]))
-    remaining <- unlist(lapply(groups.by.stratum, function(x) x[-1]),
-                        use.names = FALSE)
-
-    if (length(remaining) > 1) {
-      remaining <- sample(remaining, length(remaining))
-    }
-
-    for (group in remaining) {
-      proposed.size <- selected.size + length(group.rows[[group]])
+  limit.fold <- function(ids) {
+    ids <- ids[sizes[ids] > 0L]
+    if (sum(sizes[ids]) <= sampleNo) return(ids)
+    by.stratum <- split(ids, groups$group.strata[ids])
+    # sample(integer_of_length_one) would draw from 1:x instead of x.
+    by.stratum <- lapply(by.stratum, function(x) x[sample.int(length(x))])
+    selected <- vapply(by.stratum, `[[`, integer(1), 1L)
+    selected.size <- sum(sizes[selected])
+    remaining <- unlist(lapply(by.stratum, function(x) x[-1L]), use.names = FALSE)
+    if (length(remaining) > 1L) remaining <- remaining[sample.int(length(remaining))]
+    keep <- logical(length(remaining))
+    for (i in seq_along(remaining)) {
+      if (selected.size >= sampleNo) break
+      proposed.size <- selected.size + sizes[remaining[i]]
       if (abs(sampleNo - proposed.size) <= abs(sampleNo - selected.size)) {
-        selected <- c(selected, group)
+        keep[i] <- TRUE
         selected.size <- proposed.size
       }
     }
-
-    selected
+    c(selected, remaining[keep])
   }
 
-  fold.groups <- lapply(fold.groups, limit.fold)
-  train.1 <- unlist(group.rows[fold.groups[[1]]], use.names = FALSE)
-  train.2 <- unlist(group.rows[fold.groups[[2]]], use.names = FALSE)
-
-  score.1 <- !group.id %in% fold.groups[[1]]
-  score.2 <- !group.id %in% fold.groups[[2]]
-
-  list(
-    train.1 = sort(train.1),
-    train.2 = sort(train.2),
-    score.1 = score.1,
-    score.2 = score.2,
-    group.id = group.id,
-    splitBy = splitBy
-  )
+  score.1 <- !groups$index %in% limit.fold(cache$folds[[1]])
+  score.2 <- !groups$index %in% limit.fold(cache$folds[[2]])
+  if (is.null(eligible)) eligible <- TRUE
+  list(train.1 = which(!score.1 & eligible), train.2 = which(!score.2 & eligible),
+       score.1 = score.1, score.2 = score.2, group.id = groups$group.id,
+       splitBy = groups$splitBy)
 }
 
 #' Automated function to select features, build SVM score, and perform hyper-parameter tuning

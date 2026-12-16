@@ -24,7 +24,9 @@ trainCrosslinkScore(
   seed = 1,
   ensembleRepeats = 3,
   splitBy = NULL,
-  verbose = FALSE
+  verbose = FALSE,
+  workers = 1L,
+  fastLinear = TRUE
 )
 }
 \arguments{
@@ -100,6 +102,16 @@ during cross-fitting. The default uses residue pairs when available, then a
 spectrum identifier, and finally individual rows.}
 
 \item{verbose}{Print progress and the candidate table.}
+
+\item{workers}{Maximum number of concurrent fits on one host. Defaults to
+\enumerate{
+\item Larger values require a fixed seed and a noninteractive Unix R session
+(e.g. Rscript on macOS or Linux). Stay within your CPU and memory allocation.
+}}
+
+\item{fastLinear}{Use direct linear decision scores for dense binary SVMs.
+Defaults to TRUE. Set to FALSE for standard prediction. Rounding can affect ties.
+Other kernels continue to use the standard prediction method.}
 }
 \value{
 A \code{touchstone_training} object containing the recommended linear

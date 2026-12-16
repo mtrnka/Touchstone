@@ -535,3 +535,55 @@ test_that("polishing precedes modelled reporting thresholds", {
   expect_identical(max(observed$data$numCSM), 1L)
   expect_identical(result$polishingAudit$rule, c("minIons", "fallbackMinScoreDiff", "threshold"))
 })
+
+test_that("batch reports preserve model choice, fallback, aliases and per-level results", {
+  training <- make_results_test_training()
+  testthat::local_mocked_bindings(
+    findSeparateThresholdsModelled = function(...) list(interThresh = 2, intraThresh = 1),
+    .package = "touchstone"
+  )
+  levels <- c("protein-pair", "urp", "csm", "peptide-pair")
+  for (policy in list(NULL, list(minIons = 3, fallbackMinScoreDiff = 5))) {
+    check.policy <- function(expr) {
+      if (is.null(policy)) return(expr)
+      expect_warning(result <- expr, "minIons")
+      result
+    }
+    expected <- lapply(levels, function(level) {
+      prepared <- prepareCrosslinkResults(training, level, model = 1)
+      check.policy(classifyCrosslinkResults(prepared, polishing = policy))
+    })
+    actual <- check.policy(reportCrosslinkResults(
+      training, c("protein-pair", "residue-pair", "spectra", "peptide-pair"),
+      model = 1, polishing = policy
+    ))
+    expect_identical(names(actual), levels)
+    expect_identical(unname(actual), expected)
+  }
+  expect_error(reportCrosslinkResults(training, c("csm", "spectra")), "distinct")
+  expect_error(reportCrosslinkResults(training, character()), "at least one")
+  expect_error(reportCrosslinkResults(training, workers = 0), "positive integer")
+})
+
+test_that("forked reports preserve source, row order and duplicate ion matches", {
+  skip_on_os("windows")
+  skip_if(interactive() || .Platform$GUI == "AQUA")
+  skip_on_cran()
+  testthat::local_mocked_bindings(
+    findSeparateThresholdsModelled = function(...) list(interThresh = 2, intraThresh = 1),
+    .package = "touchstone"
+  )
+  x <- make_results_test_training()$recommended$CSMs
+  x$MSMS.Ions.1 <- c("b1;y3", "b2", "b1;y3", "y1")
+  x$MSMS.Ions.2 <- rev(x$MSMS.Ions.1)
+  x$Len.Pep.1 <- x$Len.Pep.2 <- 7L
+  levels <- c("urp", "protein-pair", "csm")
+  expected <- lapply(levels, function(level) {
+    classifyCrosslinkResults(prepareCrosslinkResults(x, level, scalingFactor = 1),
+                             polishing = NULL)
+  })
+  batch <- reportCrosslinkResults(x, levels, scalingFactor = 1, workers = 2,
+                                  polishing = NULL)
+  expect_identical(unname(batch), expected)
+  expect_identical(batch$urp$sourceCSMs, x)
+})

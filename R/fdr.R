@@ -136,19 +136,28 @@ calculateGroundTruthFDR <- function(datTab) {
 #' @return A numeric vector
 #' @keywords internal
 calculateDecoyFractions <- function(datTab, scalingFactor=the$decoyScalingFactor) {
-  fdrTable <- table(datTab$Decoy)
-  if (is.na(fdrTable["DoubleDecoy"])) {fdrTable["DoubleDecoy"] <- 0}
-  if (is.na(fdrTable["Decoy"])) {fdrTable["Decoy"] <- 0}
-  if (is.na(fdrTable["Target"])) {fdrTable["Target"] <- 0}
-  ffTT <- fdrTable[["DoubleDecoy"]] / (scalingFactor ** 2)
-  ftTT <- (fdrTable[["Decoy"]] / scalingFactor) -
-    (2 * fdrTable[["DoubleDecoy"]] / (scalingFactor ** 2))
-  TT <- fdrTable[["Target"]]
-  if (ftTT < 0) {
-    ffTT <- 0.5 * fdrTable[["Decoy"]] / scalingFactor
-    ftTT <- 0
+  counts <- table(factor(datTab$Decoy, levels = c("Target", "Decoy", "DoubleDecoy")))
+  fractions <- decoyFractionsFromCounts(counts[[1]], counts[[2]], counts[[3]], scalingFactor)
+  c(TT = fractions$TT, ftTT = fractions$ftTT, ffTT = fractions$ffTT)
+}
+
+# Shared by single-threshold reporting and the vectorized threshold curves.
+decoyFractionsFromCounts <- function(target, mixed, double, scalingFactor) {
+  ffTT <- double / (scalingFactor ** 2)
+  ftTT <- mixed / scalingFactor - 2 * double / (scalingFactor ** 2)
+  negative <- ftTT < 0
+  ffTT[negative] <- 0.5 * mixed[negative] / scalingFactor
+  ftTT[negative] <- 0
+  list(TT = target, ftTT = ftTT, ffTT = ffTT)
+}
+
+# Bin once. Values exactly at a threshold belong to its accepted tail (>=).
+thresholdCounts <- function(scores, labels, thresholds) {
+  bins <- findInterval(scores, thresholds)
+  count <- function(label) {
+    rev(cumsum(rev(tabulate(bins[labels == label], nbins = length(thresholds)))))
   }
-  return(c("TT"=TT, "ftTT"=ftTT, "ffTT"=ffTT))
+  list(target = count("Target"), mixed = count("Decoy"), double = count("DoubleDecoy"))
 }
 
 #' Model dependence of FDR on scoring function
@@ -173,12 +182,13 @@ generateDecoyTable <- function(datTab,
   class.max = ceiling(max(class))
   range.spacing <- abs(class.max - class.min) / 500
   class.range <- seq(class.min, class.max-range.spacing, by=range.spacing)
-  decTable <- class.range %>%
-    purrr::map_dfr(function(x) {
-      datTab <- datTab %>% filter(.data[[classifier]] >= x, .data$xlinkClass=="interProtein")
-      numDecs <- calculateDecoyFractions(datTab, scalingFactor = scalingFactor)
-      tibble(thresh = x, TT = numDecs["TT"], ftTT = numDecs["ftTT"], ffTT = numDecs["ffTT"])
-    })
+  inter <- which(datTab$xlinkClass == "interProtein")
+  counts <- thresholdCounts(class[inter], datTab$Decoy[inter], class.range)
+  fractions <- decoyFractionsFromCounts(counts$target, counts$mixed, counts$double, scalingFactor)
+  decTable <- tibble(thresh = class.range, TT = as.numeric(fractions$TT),
+                     ftTT = fractions$ftTT, ffTT = fractions$ffTT)
+  # The original row-wise tables retained the decoy component names.
+  for (field in names(fractions)) names(decTable[[field]]) <- rep(field, nrow(decTable))
   decTable <- decTable %>%
     mutate(numIncorrect = .data$ftTT + .data$ffTT,
            fdr.exp = if_else(.data$TT == 0, 0, .data$numIncorrect / .data$TT)
@@ -208,6 +218,7 @@ generateDecoyTable <- function(datTab,
   decTable$fdr <- fdr.model$fdr
   attr(decTable, "thresholdMethod") <- fdr.model$method
   attr(decTable, "thresholdMessage") <- fdr.model$message
+  if (!plot) return(decTable)
   decTable.plot <- decTable %>%
     ggplot(aes(x=.data$thresh)) +
     geom_line(aes(y=.data$fdr.orig), color="green", linewidth=1.5) +
@@ -303,6 +314,40 @@ calculateHits <- function(datTab, threshold=-100, classifier="SVM.score") {
 }
 
 
+# Keep the original callback path for custom errors and nonstandard labels.
+standardErrorTable <- function(datTab, classifier, thresholds, separate,
+                               scalingFactor = the$decoyScalingFactor) {
+  counts <- function(type) {
+    i <- datTab$xlinkClass == type
+    thresholdCounts(datTab[[classifier]][i], datTab$Decoy[i], thresholds)
+  }
+  rate <- function(x) {
+    f <- decoyFractionsFromCounts(x$target, x$mixed, x$double, scalingFactor)
+    value <- (f$ffTT + f$ftTT) / f$TT
+    value[is.na(value)] <- 0
+    value
+  }
+  intra <- counts("intraProtein")
+  inter <- counts("interProtein")
+  hits <- tibble(thresh = thresholds, intra = as.numeric(intra$target),
+                 inter = as.numeric(inter$target))
+  if (separate) {
+    hits$fdr.intra <- rate(intra)
+    hits$fdr.inter <- rate(inter)
+  } else {
+    hits$fdr <- rate(Map(`+`, intra, inter))
+  }
+  hits$total.hits <- hits$inter + hits$intra
+  hits[hits$total.hits > 0, ]
+}
+
+canBinErrors <- function(datTab, errorFUN, dots) {
+  identical(errorFUN, calculateFDR.unseparated) &&
+    (length(dots) == 0L || identical(names(dots), "scalingFactor")) &&
+    !anyNA(datTab$Decoy) &&
+    all(datTab$xlinkClass %in% c("interProtein", "intraProtein"))
+}
+
 #' This is an older version of generateDecoyTable, which is still called a number times.
 #'
 #' @param datTab Parsed CLMS search results.
@@ -323,6 +368,9 @@ generateErrorTable <- function(datTab,
   if (is.na(class.max)) {class.max = ceiling(max(datTab[[classifier]]))}
   range.spacing <- abs(class.max - class.min) / 500
   class.range <- seq(class.min, class.max-range.spacing, by=range.spacing)
+  if (canBinErrors(datTab, errorFUN, list(...))) {
+    return(standardErrorTable(datTab, classifier, class.range, FALSE, ...))
+  }
   error.rates <- unlist(lapply(class.range, function(threshold) {
     errorFUN(datTab, threshold=threshold, classifier=classifier, ...)
   }))
@@ -674,6 +722,9 @@ generateErrorTable.sep <- function(datTab,
   if (is.na(class.max)) {class.max = ceiling(max(datTab[[classifier]]))}
   range.spacing <- abs(class.max - class.min) / 500
   class.range <- seq(class.min, class.max-range.spacing, by=range.spacing)
+  if (canBinErrors(datTab, errorFUN, list(...))) {
+    return(standardErrorTable(datTab, classifier, class.range, TRUE, ...))
+  }
   error.rates.inter <- unlist(lapply(class.range, function(threshold) {
     errorFUN(datTab[datTab$xlinkClass=="interProtein",], threshold=threshold, classifier=classifier, ...)
   }))

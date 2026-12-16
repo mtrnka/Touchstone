@@ -69,6 +69,12 @@ prepareCrosslinkResults <- function(x,
   classifier <- rlang::as_name(rlang::ensym(classifier))
 
   resolved <- resolveCrosslinkFit(x, model)
+  prepareResolvedResults(resolved, summarizationLevel, targetER, scalingFactor,
+                         retainGroups, classifier, thresholds)
+}
+
+prepareResolvedResults <- function(resolved, summarizationLevel, targetER, scalingFactor,
+                                   retainGroups, classifier, thresholds) {
   scored.csms <- resolved$fit$CSMs
   if (is.null(scored.csms)) {
     scored.csms <- resolved$fit$scoredCSMs
@@ -219,6 +225,61 @@ prepareCrosslinkResults <- function(x,
     ),
     class = "touchstone_results"
   )
+}
+
+#' Classify multiple crosslink reporting levels from one scored dataset
+#'
+#' Polishes the source CSMs and computes pair and product-ion annotations once.
+#' Each level uses the same threshold estimation, final evidence counts and FDR
+#' calculations as [prepareCrosslinkResults()] and [classifyCrosslinkResults()].
+#' For manual thresholds, use those functions separately for each level.
+#'
+#' @inheritParams prepareCrosslinkResults
+#' @inheritParams classifyCrosslinkResults
+#' @param levels Distinct reporting levels in the desired output order. Accepts
+#'   the same names as the summarizationLevel argument of [prepareCrosslinkResults()].
+#' @param workers Maximum number of parallel workers. The default is one.
+#'   Use Rscript on macOS or Linux for multiple workers. Ion parsing and
+#'   reporting run in separate stages and share the same worker limit.
+#' @return A named list of classified touchstone_results objects with canonical
+#'   level names. Each retains the original scored CSMs.
+#' @examples
+#' \dontrun{
+#' reports <- reportCrosslinkResults(training, levels = c("urp", "protein-pair"))
+#' reports$urp$fdrByClass
+#' }
+#' @export
+reportCrosslinkResults <- function(x, levels = c("csm", "urp", "protein-pair"),
+                                   model = "selected", targetER = NULL,
+                                   scalingFactor = NULL, retainGroups = TRUE,
+                                   classifier = "SVM.score",
+                                   polishing = list(minIons = 3, fallbackMinScoreDiff = 5),
+                                   workers = 1L) {
+  workers <- validateWorkers(workers)
+  if (!is.character(levels) || !length(levels)) {
+    stop("Supply at least one reporting level.", call. = FALSE)
+  }
+  levels <- vapply(levels, normalizeSummarizationLevel, character(1), USE.NAMES = FALSE)
+  if (anyDuplicated(levels)) stop("Reporting levels must be distinct.", call. = FALSE)
+  classifier <- rlang::as_name(rlang::ensym(classifier))
+  resolved <- resolveCrosslinkFit(x, model)
+  source <- resolved$fit$CSMs
+  if (is.null(source)) source <- resolved$fit$scoredCSMs
+  polishing <- normalizePolishingOptions(polishing)
+  shared <- prepareReportingCSMs(source, polishing, workers)
+  reports <- workerMap(levels, workers, function(level) {
+    prepared <- prepareResolvedResults(resolved, level, targetER, scalingFactor,
+                                       retainGroups, classifier, NULL)
+    result <- classifyReportingLevel(prepared, NULL, polishing, shared)
+    # Preserve the list position, but never send a full source table over a pipe.
+    result["sourceCSMs"] <- list(NULL)
+    result
+  }, "Reporting")
+  names(reports) <- levels
+  lapply(reports, function(result) {
+    result$sourceCSMs <- source
+    result
+  })
 }
 
 normalizeSummarizationLevel <- function(summarizationLevel) {
@@ -375,38 +436,38 @@ classifyCrosslinkResults <- function(x,
       call. = FALSE
     )
   }
-  manual.thresholds <- !is.null(thresholds)
   polishing <- normalizePolishingOptions(polishing)
-  classifier <- x$settings$classifier
-  if (is.null(classifier)) classifier <- "SVM.score"
+  shared <- prepareReportingCSMs(x$sourceCSMs, polishing, 1L)
+  classifyReportingLevel(x, thresholds, polishing, shared)
+}
 
-  polished <- applyCrosslinkPolishing(x$sourceCSMs, polishing)
+prepareReportingCSMs <- function(source, polishing, workers) {
+  polished <- applyCrosslinkPolishing(source, polishing)
   csms <- polished$data
   audit <- polished$audit
   if (nrow(csms) == 0) {
     stop("No CSMs remain after polishing.", call. = FALSE)
   }
 
-  polishing.applied <- nrow(audit) > 0 && any(audit$applied)
   csms <- csms %>%
     dplyr::select(-dplyr::any_of(c(
       "numCSM", "numURP", "wtCSM", "wtURP", "CSMsupport", "URPsupport"
     ))) %>%
-    calculatePairs(scalingFactor = x$settings$scalingFactor) %>%
+    calculatePairData(support = FALSE, ions = TRUE, workers = workers) %>%
     dplyr::select(-dplyr::any_of(c(
       "wtCSM", "wtURP", "CSMsupport", "URPsupport"
     )))
 
-  threshold.data <- summarizeCrosslinkData(
-    csms,
-    summarizationLevel = x$summarizationLevel,
-    classifier = classifier,
-    retainGroups = x$settings$retainGroups
-  ) %>%
-    dplyr::select(-dplyr::any_of(c(
-      "wtCSM", "wtURP", "CSMsupport", "URPsupport"
-    )))
+  list(data = csms, audit = audit)
+}
 
+classifyReportingLevel <- function(x, thresholds, polishing, shared) {
+  manual.thresholds <- !is.null(thresholds)
+  classifier <- x$settings$classifier
+  if (is.null(classifier)) classifier <- "SVM.score"
+  csms <- shared$data
+  audit <- shared$audit
+  polishing.applied <- nrow(audit) > 0 && any(audit$applied)
   if (manual.thresholds) {
     thresholds <- validateCrosslinkThresholds(thresholds)
     threshold.source <- "manual"
@@ -414,6 +475,15 @@ classifyCrosslinkResults <- function(x,
     thresholds <- validateCrosslinkThresholds(x$thresholds)
     threshold.source <- "manual"
   } else if (polishing.applied) {
+    threshold.data <- summarizeCrosslinkData(
+      csms,
+      summarizationLevel = x$summarizationLevel,
+      classifier = classifier,
+      retainGroups = x$settings$retainGroups
+    ) %>%
+      dplyr::select(-dplyr::any_of(c(
+        "wtCSM", "wtURP", "CSMsupport", "URPsupport"
+      )))
     thresholds <- validateCrosslinkThresholds(findSeparateThresholdsModelled(
       threshold.data,
       targetER = x$settings$targetER,
@@ -472,7 +542,7 @@ classifyCrosslinkResults <- function(x,
     dplyr::select(-dplyr::any_of(c(
       "numCSM", "numURP", "wtCSM", "wtURP", "CSMsupport", "URPsupport"
     ))) %>%
-    calculatePairs(scalingFactor = x$settings$scalingFactor) %>%
+    calculatePairData(support = FALSE, ions = FALSE) %>%
     dplyr::select(-dplyr::any_of(c(
       "wtCSM", "wtURP", "CSMsupport", "URPsupport"
     )))
