@@ -38,7 +38,7 @@ Touchstone is currently installed from GitHub:
 
 ``` r
 install.packages("remotes")
-remotes::install_github("mtrnka/Touchstone", ref = "v0.2.0")
+remotes::install_github("mtrnka/Touchstone", ref = "v0.2.1")
 library(touchstone)
 ```
 
@@ -95,6 +95,14 @@ plus randomized decoy sequences that are ten times longer than their
 corresponding targets.
 
 ### 1. Read the Search Compare output
+
+When available, include both `Decoy Acc #` columns in Search Compare
+exports. Touchstone calls `assignProteinIDs()` during import. A target
+such as `P1` and its randomized sequence `decoy@P1` have separate protein
+and residue IDs. A link between them is classified as `intraProtein`
+because they share a parent accession. Older exports without decoy
+accessions retain the legacy fallback. Reimport and retrain to apply
+these changes to previously saved results.
 
 The decoy scaling factor must match the database used for the Prospector
 search. An incorrect value changes every FDR calculation. This example

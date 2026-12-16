@@ -1,3 +1,19 @@
+# touchstone 0.2.1
+
+- Use `assignProteinIDs()` to inspect or refresh `ProteinID.1` and
+  `ProteinID.2`. Import assigns these IDs before classification. The
+  original accession and protein name columns are preserved.
+- Determine intra- and interprotein links by parent accession. Proteins
+  with identical descriptions and different accessions are now distinct.
+  A target linked to its own decoy is classified as `intraProtein`.
+- Use paired Search Compare `Decoy Acc #` fields to distinguish randomized
+  sequences in protein and residue pairs. Older exports still use the
+  protein name for decoy protein pairs and the raw marker for residues
+  when a decoy accession is unavailable.
+- Reimport Search Compare exports and retrain to apply the fix to existing
+  analyses. Link classes and support counts can change fitted scores and
+  reported results.
+
 # touchstone 0.2.0
 
 - Use `reportCrosslinkResults()` to share polishing and ion annotations across
