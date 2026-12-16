@@ -240,6 +240,7 @@ processMS3xlinkResults <- function(ms3results, tol=25) {
   ms3crosslinksFlat <- rbind(ms3crosslinksFlatMisM1, ms3crosslinksFlatMis2, ms3crosslinksFlatMis, ms3crosslinksFlat)
   ms3crosslinksFlat$Score.Diff <- ifelse(ms3crosslinksFlat$Sc.2 < ms3crosslinksFlat$Sc.1,
                                          ms3crosslinksFlat$Sc.2, ms3crosslinksFlat$Sc.1)
+  ms3crosslinksFlat <- assignProteinIDs(ms3crosslinksFlat)
   ms3crosslinksFlat <- assignXLinkClass(ms3crosslinksFlat)
   ms3crosslinksFlat <- lengthFilter(ms3crosslinksFlat, minLen = 3, maxLen = 40)
   ms3crosslinksFlat <- scoreFilter(ms3crosslinksFlat, minScore = 0)

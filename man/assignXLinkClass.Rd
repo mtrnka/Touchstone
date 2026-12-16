@@ -2,7 +2,7 @@
 % Please edit documentation in R/processInput.R
 \name{assignXLinkClass}
 \alias{assignXLinkClass}
-\title{Determines whether crosslink is inter-protein (hetromeric) or intra-protein (homomeric)}
+\title{Classify a crosslink by the parent accessions of its two arms}
 \usage{
 assignXLinkClass(datTab)
 }
@@ -10,8 +10,10 @@ assignXLinkClass(datTab)
 \item{datTab}{Parsed CLMS search results.}
 }
 \value{
-A data frame
+The input with \code{xlinkClass} set to \code{intraProtein} or \code{interProtein}.
 }
 \description{
-Determines whether crosslink is inter-protein (hetromeric) or intra-protein (homomeric)
+A target and its own decoy are \code{intraProtein}, although their protein and
+residue identifiers remain distinct. When a parent accession is missing,
+compare the two protein names as in legacy exports.
 }

@@ -42,6 +42,12 @@ standardizeProspectorColumns <- function(datTab) {
       required = TRUE
     ),
     list(
+      label = "decoy accession",
+      pattern = "^Decoy\\.(Acc|Acc\\.Num|Accession|Accession\\.Num)$",
+      canonical = c("Decoy.Acc.1", "Decoy.Acc.2"),
+      required = FALSE
+    ),
+    list(
       label = "species",
       pattern = "^Species$",
       canonical = c("Species.1", "Species.2"),
@@ -185,6 +191,7 @@ readProspectorXLOutput <- function(inputFile, minPepLen = 3, minPepScore = 0, mi
   datTab <- datTab %>%
     mutate(Protein.1 = if_else(is.na(.data$Protein.1), .data$Acc.1, .data$Protein.1),
            Protein.2 = if_else(is.na(.data$Protein.2), .data$Acc.2, .data$Protein.2))
+  datTab <- assignProteinIDs(datTab)
   datTab <- calculateDecoys(datTab)
   datTab <- assignXLinkClass(datTab)
   datTab <- calculatePercentMatched(datTab)
@@ -200,30 +207,99 @@ readProspectorXLOutput <- function(inputFile, minPepLen = 3, minPepScore = 0, mi
   if ("numProdIons.1" %in% names(datTab) & "numProdIons.2" %in% names(datTab)) {
     datTab <- productIonFilter(datTab, minProducts.1 = minIons, minProducts.2 = minIons) }
   datTab <- datTab %>%
-    filter(.data$xlinkedResPair != "0.decoy::0.decoy")
+    filter(!(.data$Acc.1 == "decoy" & .data$Acc.2 == "decoy" &
+             .data$XLink.AA.1 %in% 0 & .data$XLink.AA.2 %in% 0))
   return(datTab)
 }
 
-#' Assign decoy/target status for each line of a crosslinked dataframe.
+isDecoyAccession <- function(acc) {
+  grepl("(^r[[:digit:]]_|^dec|^DECOY)", acc)
+}
+
+#' Assign protein identifiers to both crosslink arms
 #'
-#' @param datTab Parsed CLMS search results.
-#' @return A data frame
+#' Targets use their accession. For a decoy, prefix its parent accession
+#' from `Decoy Acc #` with `decoy@`. If the parent is unavailable, use the
+#' protein name, or the original decoy marker when there is no name.
+#' Original columns and existing classifications are preserved.
+#'
+#' [readProspectorXLOutput()] calls this before [calculateDecoys()] and
+#' [assignXLinkClass()]. After editing accessions, rerun this function
+#' before recalculating classifications and pairs with [calculatePairs()].
+#'
+#' @param datTab A data frame with standardized `Acc.1` and `Acc.2` columns.
+#'   Optional `Decoy.Acc.1` and `Decoy.Acc.2` give the parent accessions.
+#'   `Protein.1` and `Protein.2` supply legacy names.
+#' @return The input with character columns `ProteinID.1` and `ProteinID.2`
+#'   added or refreshed.
+#' @examples
+#' x <- data.frame(Acc.1 = "P1", Acc.2 = "decoy", Decoy.Acc.2 = "P1")
+#' assignProteinIDs(x)
 #' @export
+assignProteinIDs <- function(datTab) {
+  if (!is.data.frame(datTab)) stop("datTab must be a data frame.", call. = FALSE)
+  resolve <- function(arm) {
+    acc <- datTab[[paste0("Acc.", arm)]]
+    name <- datTab[[paste0("Protein.", arm)]]
+    if (is.null(acc) && is.null(name)) {
+      stop("Expected Acc.", arm, " or Protein.", arm, ".", call. = FALSE)
+    }
+    if (is.null(acc)) return(as.character(name))
+    acc <- as.character(acc)
+    decoy <- isDecoyAccession(acc)
+    id <- acc
+    if (!is.null(name)) {
+      name <- as.character(name)
+      useName <- (decoy | is.na(acc) | !nzchar(trimws(acc))) &
+        !is.na(name) & nzchar(trimws(name))
+      id[useName] <- name[useName]
+    }
+    parent <- datTab[[paste0("Decoy.Acc.", arm)]]
+    if (!is.null(parent)) {
+      parent <- trimws(as.character(parent))
+      known <- decoy & !is.na(parent) & nzchar(parent)
+      id[known] <- parent[known]
+    }
+    id[decoy] <- stringr::str_c("decoy@", id[decoy])
+    id
+  }
+  datTab$ProteinID.1 <- resolve(1)
+  datTab$ProteinID.2 <- resolve(2)
+  datTab
+}
+
+#' Classify crosslinks by the number of decoy arms
 #'
+#' The raw accessions determine the decoy labels independently of the
+#' identifiers assigned by [assignProteinIDs()].
+#'
+#' @param datTab Parsed CLMS search results with `Acc.1` and `Acc.2`.
+#' @return The input with factors `Decoy` and `Decoy2`.
+#' @export
 calculateDecoys <- function(datTab) {
-  datTab$Decoy <- "Target"
-  decoyReg <- "(^r[[:digit:]]_|^dec|^DECOY)"
-  datTab[grepl(decoyReg, datTab$Acc.1) |
-           grepl(decoyReg, datTab$Acc.2),
-         "Decoy"] <- "Decoy"
-  datTab[grepl(decoyReg, datTab$Acc.1) &
-           grepl(decoyReg, datTab$Acc.2),
-         "Decoy"] <- "DoubleDecoy"
-  datTab$Decoy2 <- "Target"
-  datTab[grepl("Decoy", datTab$Decoy), "Decoy2"] <- "Decoy"
-  datTab$Decoy2 <- factor(datTab$Decoy2, levels=c("Decoy","Target"))
-  datTab$Decoy <- factor(datTab$Decoy, levels=c("DoubleDecoy","Decoy","Target"))
-  return(datTab)
+  first <- isDecoyAccession(datTab$Acc.1)
+  second <- isDecoyAccession(datTab$Acc.2)
+  datTab$Decoy <- factor(c("Target", "Decoy", "DoubleDecoy")[1L + first + second],
+                         levels = c("DoubleDecoy", "Decoy", "Target"))
+  datTab$Decoy2 <- factor(ifelse(first | second, "Decoy", "Target"),
+                          levels = c("Decoy", "Target"))
+  datTab
+}
+
+# Older reports carry only a generic decoy marker. Preserve their residue
+# keys and use name comparisons only when a parent accession is unavailable.
+legacyDecoy <- function(id, parent) {
+  decoy <- !is.na(id) & startsWith(id, "decoy@")
+  if (is.null(parent)) return(decoy)
+  parent <- as.character(parent[decoy])
+  decoy[decoy] <- is.na(parent) | !nzchar(trimws(parent))
+  decoy
+}
+
+residueID <- function(position, id, acc, parent) {
+  legacy <- legacyDecoy(id, parent)
+  id[legacy] <- as.character(acc[legacy])
+  paste(position, id, sep = ".")
 }
 
 #' Determine residue, peptide, and protein pairs
@@ -236,6 +312,11 @@ calculateDecoys <- function(datTab) {
 #' level. Each supporting observation receives a logistic weight centered at a
 #' Score.Diff of 15 with scale 2.5; observations below Score.Diff 5 contribute
 #' exactly zero. The summed support is transformed with `log1p()`.
+#'
+#' Calls [assignProteinIDs()] if either protein identifier is missing.
+#' Targets use `Acc #`. Decoy protein and residue keys use `decoy@` followed
+#' by `Decoy Acc #`. If that field is absent or blank, the legacy protein
+#' name and raw residue accession are used for that decoy arm.
 #'
 #' The legacy self-inclusive `wtCSM` and `wtURP` columns are retained for
 #' compatibility and controlled comparisons, but are not used by the new
@@ -253,44 +334,25 @@ calculatePairs <- function(datTab, scalingFactor = the$decoyScalingFactor) {
 
 # Use the same canonical pair definitions during training and reporting.
 calculatePairData <- function(datTab, support, ions, workers = 1L) {
-  datTab <- datTab %>%
-    mutate(
-      Acc.1 = as.character(.data$Acc.1),
-      Acc.2 = as.character(.data$Acc.2),
-      Acc.1.w = case_when(
-        stringr::str_detect(.data$Acc.1, "(^r[[:digit:]]_|^dec|^DECOY)") ~
-          stringr::str_c("decoy@", .data$Protein.1),
-        TRUE ~ .data$Acc.1),
-      Acc.2.w = case_when(
-        stringr::str_detect(.data$Acc.2, "(^r[[:digit:]]_|^dec|^DECOY)") ~
-          stringr::str_c("decoy@", .data$Protein.2),
-        TRUE ~ .data$Acc.2)
-    )
-  datTab$xlinkedProtPair <- ifelse(datTab$Acc.1.w <= datTab$Acc.2.w,
-                                   paste(datTab$Acc.1.w, datTab$Acc.2.w, sep="::"),
-                                   paste(datTab$Acc.2.w, datTab$Acc.1.w, sep="::")
+  if (!all(c("ProteinID.1", "ProteinID.2") %in% names(datTab))) {
+    datTab <- assignProteinIDs(datTab)
+  }
+  datTab$xlinkedProtPair <- ifelse(
+    datTab$ProteinID.1 <= datTab$ProteinID.2,
+    paste(datTab$ProteinID.1, datTab$ProteinID.2, sep = "::"),
+    paste(datTab$ProteinID.2, datTab$ProteinID.1, sep = "::")
   )
-  datTab <- datTab %>%
-    select(-"Acc.1.w", -"Acc.2.w")
-# datTab <- datTab %>%
-  #   mutate(Acc.1 = as.character(.data$Acc.1),
-  #          Acc.2 = as.character(.data$Acc.2))
-  # datTab$xlinkedProtPair <- ifelse(
-  #   datTab$Decoy2 == "Decoy",
-  #   ifelse(datTab$Protein.1 <= datTab$Protein.2,
-  #          paste("decoy", datTab$Protein.1, datTab$Protein.2, sep="::"),
-  #          paste("decoy", datTab$Protein.2, datTab$Protein.1, sep="::")),
-  #   ifelse(datTab$Acc.1 <= datTab$Acc.2,
-  #          paste(datTab$Acc.1, datTab$Acc.2, sep="::"),
-  #          paste(datTab$Acc.2, datTab$Acc.1, sep="::"))
-  # )
+  datTab$Acc.1 <- as.character(datTab$Acc.1)
+  datTab$Acc.2 <- as.character(datTab$Acc.2)
   accs <- unique(c(datTab$Acc.1, datTab$Acc.2)) %>%
     stringr::str_sort()
   datTab <- datTab %>%
     mutate(Acc.1 = factor(.data$Acc.1, levels = accs),
            Acc.2 = factor(.data$Acc.2, levels = accs))
-  datTab$Res.1 <- paste(datTab$XLink.AA.1, datTab$Acc.1, sep=".")
-  datTab$Res.2 <- paste(datTab$XLink.AA.2, datTab$Acc.2, sep=".")
+  datTab$Res.1 <- residueID(datTab$XLink.AA.1, datTab$ProteinID.1,
+                            datTab$Acc.1, datTab[["Decoy.Acc.1"]])
+  datTab$Res.2 <- residueID(datTab$XLink.AA.2, datTab$ProteinID.2,
+                            datTab$Acc.2, datTab[["Decoy.Acc.2"]])
   datTab$xlinkedResPair <- ifelse(datTab$Res.1 <= datTab$Res.2,
                                   paste(datTab$Res.1, datTab$Res.2, sep="::"),
                                   paste(datTab$Res.2, datTab$Res.1, sep="::"))
@@ -415,32 +477,37 @@ addXlinkCount <- function(datTab) {
   datTab <- left_join(select(datTab, -any_of("numURP")), uniqueProtCount, by="xlinkedProtPair")
 }
 
-#' Determines whether crosslink is inter-protein (hetromeric) or intra-protein (homomeric)
+#' Classify a crosslink by the parent accessions of its two arms
+#'
+#' A target and its own decoy are `intraProtein`, although their protein and
+#' residue identifiers remain distinct. When a parent accession is missing,
+#' compare the two protein names as in legacy exports.
 #'
 #' @param datTab Parsed CLMS search results.
-#' @return A data frame
+#' @return The input with `xlinkClass` set to `intraProtein` or `interProtein`.
 #' @export
-#'
 assignXLinkClass <- function(datTab) {
-  intraProteinLinks <- datTab$Protein.1 == datTab$Protein.2
-  interProteinLinks <- datTab$Protein.1 != datTab$Protein.2
-  if (sum(c("Start.1", "Start.2", "End.1", "End.2") %in% names(datTab)==4)) {
-    s1 <- datTab$Start.1
-    s2 <- datTab$Start.2
-    e1 <- datTab$End.1
-    e2 <- datTab$End.2
-    condition1 <- (s1 >= s2) & (s1 <= e2)
-    condition2 <- (e1 >= s2) & (e1 <= e2)
-    interHomomerLinks <- condition1 | condition2
-    datTab$xlinkClass <- ifelse(intraProteinLinks,
-                                ifelse(interHomomerLinks,
-                                       "interProtein, homomeric",
-                                       "intraProtein"),
-                                "interProtein, heteromeric")
-  } else {
-    datTab$xlinkClass <- ifelse(intraProteinLinks, "intraProtein", "interProtein")
+  if (!all(c("ProteinID.1", "ProteinID.2") %in% names(datTab))) {
+    datTab <- assignProteinIDs(datTab)
   }
-  return(datTab)
+  first <- datTab$ProteinID.1
+  second <- datTab$ProteinID.2
+  same <- sub("^decoy@", "", first) == sub("^decoy@", "", second)
+  if (all(c("Protein.1", "Protein.2") %in% names(datTab))) {
+    missingAcc <- function(acc) {
+      if (is.null(acc)) return(TRUE)
+      is.na(acc) | !nzchar(trimws(as.character(acc)))
+    }
+    legacy <- legacyDecoy(first, datTab[["Decoy.Acc.1"]]) |
+      legacyDecoy(second, datTab[["Decoy.Acc.2"]]) |
+      missingAcc(datTab[["Acc.1"]]) | missingAcc(datTab[["Acc.2"]])
+    if (any(legacy)) {
+      same[legacy] <- as.character(datTab$Protein.1[legacy]) ==
+        as.character(datTab$Protein.2[legacy])
+    }
+  }
+  datTab$xlinkClass <- ifelse(same, "intraProtein", "interProtein")
+  datTab
 }
 
 #' Determines the percent of the total ion current in a product ion spectra that

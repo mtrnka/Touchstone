@@ -26,6 +26,11 @@ Score.Diff of 15 with scale 2.5; observations below Score.Diff 5 contribute
 exactly zero. The summed support is transformed with \code{log1p()}.
 }
 \details{
+Calls \code{\link[=assignProteinIDs]{assignProteinIDs()}} if either protein identifier is missing.
+Targets use \code{Acc #}. Decoy protein and residue keys use \verb{decoy@} followed
+by \verb{Decoy Acc #}. If that field is absent or blank, the legacy protein
+name and raw residue accession are used for that decoy arm.
+
 The legacy self-inclusive \code{wtCSM} and \code{wtURP} columns are retained for
 compatibility and controlled comparisons, but are not used by the new
 automatic feature profiles.

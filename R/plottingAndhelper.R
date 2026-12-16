@@ -9,6 +9,7 @@
 renameProtein <- function(datTab, oldName, newName) {
   datTab$Acc.1 <- gsub(oldName, newName, datTab$Acc.1)
   datTab$Acc.2 <- gsub(oldName, newName, datTab$Acc.2)
+  datTab <- assignProteinIDs(datTab)
   datTab <- calculatePairs(datTab)
   return(datTab)
 }

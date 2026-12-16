@@ -2,16 +2,17 @@
 % Please edit documentation in R/processInput.R
 \name{calculateDecoys}
 \alias{calculateDecoys}
-\title{Assign decoy/target status for each line of a crosslinked dataframe.}
+\title{Classify crosslinks by the number of decoy arms}
 \usage{
 calculateDecoys(datTab)
 }
 \arguments{
-\item{datTab}{Parsed CLMS search results.}
+\item{datTab}{Parsed CLMS search results with \code{Acc.1} and \code{Acc.2}.}
 }
 \value{
-A data frame
+The input with factors \code{Decoy} and \code{Decoy2}.
 }
 \description{
-Assign decoy/target status for each line of a crosslinked dataframe.
+The raw accessions determine the decoy labels independently of the
+identifiers assigned by \code{\link[=assignProteinIDs]{assignProteinIDs()}}.
 }
