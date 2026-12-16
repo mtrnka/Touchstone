@@ -20,15 +20,18 @@
 - Reduce copying during SVM training, rank residue-pair winners by row index
   and compute target/decoy counts across thresholds in one pass per class.
 
-- Only reading XML parameter files with `readParamsFile()` requires `xml2`.
-  Training and classification can run without it.
-
 - Screen training cutoffs through 30 with shared grouped splits and full-input
   URP recovery around the requested FDR. Record fold support, per-split
   and ensemble recovery and ranking in the training object's prefilter component.
   Prefer stable cutoffs within 1% of the best ensemble recovery.
 - Default to Score.Diff >= 5 for reporting when ion count columns are missing.
   Explicit polishing policies are unchanged.
+
+# touchstone 0.1.1
+
+- Moved `xml2` to Suggests. Only `readParamsFile()` needs it to read XML.
+  If unavailable, the helper returns `NA` with an explanatory message.
+  Training and classification are unchanged.
 
 # touchstone 0.1.0
 
