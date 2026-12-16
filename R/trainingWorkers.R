@@ -1,3 +1,23 @@
+canForkWorkers <- function() {
+  .Platform$OS.type == "unix" && !interactive() && .Platform$GUI != "AQUA"
+}
+
+# Only the implicit default is adjusted. Existing callers may explicitly
+# request any supported worker count within their allocation.
+defaultWorkers <- function(limit, can.fork = canForkWorkers(),
+                           slots = Sys.getenv("NSLOTS"),
+                           cpus = Sys.getenv("SLURM_CPUS_PER_TASK"),
+                           scheduled = nzchar(Sys.getenv("SLURM_JOB_ID")) ||
+                             nzchar(Sys.getenv("SGE_TASK_ID")) ||
+                             (nzchar(Sys.getenv("SGE_ROOT")) && nzchar(Sys.getenv("JOB_ID")))) {
+  if (!can.fork) return(1L)
+  allocation <- c(slots, cpus)
+  allocation <- allocation[nzchar(allocation)]
+  if (!length(allocation)) return(if (scheduled) 1L else limit)
+  if (any(!grepl("^[1-9][0-9]*$", allocation))) return(1L)
+  as.integer(min(limit, as.numeric(allocation)))
+}
+
 trainingWorkers <- function(workers, seed) {
   workers <- validateWorkers(workers)
   if (workers > 1L && is.null(seed)) {
@@ -11,10 +31,8 @@ validateWorkers <- function(workers) {
       workers < 1 || workers > .Machine$integer.max || workers != floor(workers)) {
     stop("workers must be a positive integer.", call. = FALSE)
   }
-  if (workers > 1L) {
-    if (.Platform$OS.type != "unix" || interactive() || .Platform$GUI == "AQUA") {
-      stop("Use workers = 1 or run from Rscript on macOS or Linux.", call. = FALSE)
-    }
+  if (workers > 1L && !canForkWorkers()) {
+    stop("Use workers = 1 or run from Rscript on macOS or Linux.", call. = FALSE)
   }
   as.integer(workers)
 }

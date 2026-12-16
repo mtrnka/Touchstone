@@ -55,7 +55,7 @@ Touchstone is currently installed from GitHub:
 
 ```{r installation, eval=FALSE}
 install.packages("remotes")
-remotes::install_github("mtrnka/Touchstone")
+remotes::install_github("mtrnka/Touchstone", ref = "v0.2.0")
 library(touchstone)
 ```
 
@@ -162,14 +162,31 @@ For a completely automatic analysis, use:
 ribo_training <- trainCrosslinkScore(ribo, targetER = 0.01)
 ```
 
-The example uses the original 0.1.0 settings of cutoff `0` and cost `0.001`.
+### Worker settings in 0.2.0
+
+`trainCrosslinkScore()`, `tuneSVM()` and `reportCrosslinkResults()` default to
+four workers in Rscript on Linux and macOS. The default respects SGE
+`NSLOTS` and Slurm `SLURM_CPUS_PER_TASK`. Interactive R, Windows and training
+without a fixed seed default to one worker. Set `workers = 1` for serial
+execution. Keep explicit requests within the CPUs and memory available on
+one host and limit BLAS to one thread per worker.
+
+The default `fastLinear = TRUE` scores dense linear SVMs using each fitted
+model's weights. Each training fold is still fitted independently. Use
+`fastLinear = FALSE` for the original prediction method when comparing
+scores near ties.
+
+### Score.Diff selection
+
+The ribosome output and figures below are archived from 0.1.0, with a
+fixed training cutoff of `0` and cost of `0.001`.
 Automatic screening now compares training cutoffs 0 through 30 in steps of
 5 on the full scored input. When multiple cutoffs reach 95% of the best
 first-split recovery, Touchstone averages cross-fitted CSM scores across
 splits before selecting the best CSM per residue pair. Among cutoffs within
 1% of the best ensemble recovery at the requested FDR and surrounding grid,
 it prefers the smallest range of split objectives, then the lowest cutoff.
-Inspect `training$prefilter` for the grid, splits, ensembles and rankings.
+Inspect `ribo_training$prefilter` for the grid, splits, ensembles and rankings.
 
 ```{r train-ribosome}
 ribo_training <- trainCrosslinkScore(
@@ -237,6 +254,12 @@ empirical curve jagged. The requested FDR is an estimate, not a requirement
 that every raw count-based diagnostic fall below a hard maximum.
 
 ### 5. Classify and polish the results
+
+Use `reports <- reportCrosslinkResults(ribo_training)` to obtain
+`reports$csm`, `reports$urp` and `reports[["protein-pair"]]` together. The
+reports share polishing and ion matching. Each level estimates its own
+thresholds and recalculates counts after filtering. The same four-worker
+default applies here. Use the single-level functions for manual thresholds.
 
 `classifyCrosslinkResults()` applies the evidence policy to the scored CSMs,
 re-estimates the reporting-level thresholds, and recalculates `numCSM` and

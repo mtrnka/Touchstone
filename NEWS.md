@@ -1,16 +1,16 @@
-# touchstone development version
+# touchstone 0.2.0
 
 - Use `reportCrosslinkResults()` to share polishing and ion annotations across
-  reporting levels. Optional workers parallelize ion matching and independent
+  reporting levels. Workers parallelize ion matching and independent
   reports while preserving each level's thresholds and final evidence counts.
 
 - Reuse product-ion matches for repeated ion strings of the same peptide
   length. Reporting recomputes pair counts after filtering without rebuilding
   training weights when Score.Diff is complete.
-- Set `workers` in `trainCrosslinkScore()` or `tuneSVM()` to run independent
-  fits in parallel from Rscript on Linux or macOS. The default is one.
-  Use a fixed seed, allow memory for each worker and limit threaded BLAS
-  libraries to one thread per worker.
+- Training, cost tuning and multi-level reporting default to four workers
+  in Rscript on Linux and macOS, capped by SGE slots or Slurm CPUs per task.
+  Interactive sessions, Windows and unseeded training default to one worker.
+  Set `workers = 1` to run serially. Use one BLAS thread per worker.
 - Dense binary linear SVMs now predict directly from fitted weights by
   default. Set `fastLinear = FALSE` to reproduce standard prediction,
   including rounding near score ties. Radial prediction is unchanged.
@@ -20,9 +20,11 @@
 - Reduce copying during SVM training, rank residue-pair winners by row index
   and compute target/decoy counts across thresholds in one pass per class.
 
-- Screen training cutoffs through 30 with shared grouped splits and full-input
-  URP recovery around the requested FDR. Record fold support, per-split
-  and ensemble recovery and ranking in the training object's prefilter component.
+- Screen Score.Diff training cutoffs through 30 with shared grouped splits.
+  Measure full-input URP recovery on a weighted grid centered at the
+  requested FDR, spanning one third to three times that rate within (0, 1).
+  Record fold support, recovery for each split and ensemble, and rankings
+  in the training object's prefilter component.
   Prefer stable cutoffs within 1% of the best ensemble recovery.
 - Default to Score.Diff >= 5 for reporting when ion count columns are missing.
   Explicit polishing policies are unchanged.

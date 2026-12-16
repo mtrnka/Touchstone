@@ -238,8 +238,9 @@ prepareResolvedResults <- function(resolved, summarizationLevel, targetER, scali
 #' @inheritParams classifyCrosslinkResults
 #' @param levels Distinct reporting levels in the desired output order. Accepts
 #'   the same names as the summarizationLevel argument of [prepareCrosslinkResults()].
-#' @param workers Maximum number of parallel workers. The default is one.
-#'   Use Rscript on macOS or Linux for multiple workers. Ion parsing and
+#' @param workers Maximum number of parallel workers. Defaults to four for
+#'   Rscript on macOS or Linux, subject to the SGE or Slurm CPU allocation.
+#'   Interactive sessions and Windows default to one. Ion parsing and
 #'   reporting run in separate stages and share the same worker limit.
 #' @return A named list of classified touchstone_results objects with canonical
 #'   level names. Each retains the original scored CSMs.
@@ -254,7 +255,8 @@ reportCrosslinkResults <- function(x, levels = c("csm", "urp", "protein-pair"),
                                    scalingFactor = NULL, retainGroups = TRUE,
                                    classifier = "SVM.score",
                                    polishing = list(minIons = 3, fallbackMinScoreDiff = 5),
-                                   workers = 1L) {
+                                   workers = 4L) {
+  if (missing(workers)) workers <- defaultWorkers(workers)
   workers <- validateWorkers(workers)
   if (!is.character(levels) || !length(levels)) {
     stop("Supply at least one reporting level.", call. = FALSE)

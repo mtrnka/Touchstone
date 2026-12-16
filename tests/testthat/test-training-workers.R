@@ -1,3 +1,16 @@
+test_that("training and reporting default to four workers within the allocation", {
+  for (fn in list(trainCrosslinkScore, tuneSVM, reportCrosslinkResults)) {
+    expect_identical(formals(fn)$workers, 4L)
+  }
+  expect_identical(defaultWorkers(4L, TRUE, "", "", FALSE), 4L)
+  expect_identical(defaultWorkers(4L, FALSE, "8", "", TRUE), 1L)
+  expect_identical(defaultWorkers(4L, TRUE, "2", "", TRUE), 2L)
+  expect_identical(defaultWorkers(4L, TRUE, "", "3", TRUE), 3L)
+  expect_identical(defaultWorkers(4L, TRUE, "", "8", TRUE), 4L)
+  expect_identical(defaultWorkers(4L, TRUE, "", "", TRUE), 1L)
+  expect_identical(defaultWorkers(4L, TRUE, "invalid", "", TRUE), 1L)
+})
+
 test_that("all public SVM training entry points default to direct prediction", {
   for (fn in list(trainCrosslinkScore, tuneSVM, tuneSVM.helper, buildSVM)) {
     expect_identical(formals(fn)$fastLinear, TRUE)

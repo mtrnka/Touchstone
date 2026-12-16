@@ -13,7 +13,7 @@ reportCrosslinkResults(
   retainGroups = TRUE,
   classifier = "SVM.score",
   polishing = list(minIons = 3, fallbackMinScoreDiff = 5),
-  workers = 1L
+  workers = 4L
 )
 }
 \arguments{
@@ -48,8 +48,9 @@ Use \code{NULL} for no
 evidence polishing. \code{fallbackMinScoreDiff} is considered only when
 \code{minIons} was requested but its product-ion columns are unavailable.}
 
-\item{workers}{Maximum number of parallel workers. The default is one.
-Use Rscript on macOS or Linux for multiple workers. Ion parsing and
+\item{workers}{Maximum number of parallel workers. Defaults to four for
+Rscript on macOS or Linux, subject to the SGE or Slurm CPU allocation.
+Interactive sessions and Windows default to one. Ion parsing and
 reporting run in separate stages and share the same worker limit.}
 }
 \value{

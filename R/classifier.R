@@ -67,9 +67,10 @@
 #' @param splitBy Character vector naming columns whose rows must remain together
 #'   during cross-fitting. The default uses residue pairs when available, then a
 #'   spectrum identifier, and finally individual rows.
-#' @param workers Maximum number of concurrent fits on one host. Defaults to
-#'   1. Larger values require a fixed seed and a noninteractive Unix R session
-#'   (e.g. Rscript on macOS or Linux). Stay within your CPU and memory allocation.
+#' @param workers Maximum concurrent fits on one host. Defaults to four in
+#'   noninteractive Linux and macOS runs with a fixed seed, subject to the
+#'   SGE or Slurm CPU allocation. Otherwise defaults to one. Use 1 for serial
+#'   execution. Explicit parallel requests require a fixed seed and Rscript.
 #' @param fastLinear Use direct linear decision scores for dense binary SVMs.
 #'   Defaults to TRUE. Set to FALSE for standard prediction. Rounding can affect ties.
 #'   Other kernels continue to use the standard prediction method.
@@ -121,8 +122,9 @@ trainCrosslinkScore <- function(datTab,
                                 ensembleRepeats = 3,
                                 splitBy = NULL,
                                 verbose = FALSE,
-                                workers = 1L,
+                                workers = 4L,
                                 fastLinear = TRUE) {
+  if (missing(workers)) workers <- if (is.null(seed)) 1L else defaultWorkers(workers)
   workers <- trainingWorkers(workers, seed)
   datTab <- dplyr::ungroup(datTab)
 
@@ -1276,9 +1278,10 @@ assessScoreDiffPrefilter <- function(datTab,
 #'   during cross-fitting.
 #' @param trainingRows Optional logical vector selecting rows eligible for SVM
 #'   fitting. Every row in `datTab` is still scored.
-#' @param workers Maximum number of concurrent fits on one host. Defaults to
-#'   1. Larger values require a fixed seed and a noninteractive Unix R session
-#'   (e.g. Rscript on macOS or Linux). Stay within your CPU and memory allocation.
+#' @param workers Maximum concurrent fits on one host. Defaults to four in
+#'   noninteractive Linux and macOS runs with a fixed seed, subject to the
+#'   SGE or Slurm CPU allocation. Otherwise defaults to one. Use 1 for serial
+#'   execution. Explicit parallel requests require a fixed seed and Rscript.
 #' @param fastLinear Use direct linear decision scores for dense binary SVMs.
 #'   Defaults to TRUE. Set to FALSE for standard prediction. Rounding can affect ties.
 #'   Other kernels continue to use the standard prediction method.
@@ -1303,8 +1306,9 @@ tuneSVM <- function(datTab,
                     trainingRows = NULL,
                     compact = FALSE,
                     verbose = FALSE,
-                    workers = 1L,
+                    workers = 4L,
                     fastLinear = TRUE) {
+  if (missing(workers)) workers <- if (is.null(seed)) 1L else defaultWorkers(workers)
   workers <- trainingWorkers(workers, seed)
   param_grid <- makeSVMParameterGrid(
     cost_values = cost_values,
